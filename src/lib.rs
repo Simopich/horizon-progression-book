@@ -48,16 +48,20 @@ use ui::{
 };
 
 fn load_book(host: &dyn Host) -> QuestBook {
-    let Ok(path) = ConfigPath::new(QUEST_CONFIG_PATH) else {
-        return QuestBook::default_skyblock();
-    };
-    let Ok(bytes) = host.config_files().read(&path) else {
-        return QuestBook::default_skyblock();
-    };
-    let Ok(src) = std::str::from_utf8(&bytes) else {
-        return QuestBook::default_skyblock();
-    };
-    QuestBook::from_toml(src)
+    if let Ok(path) = ConfigPath::new(QUEST_CONFIG_PATH)
+        && let Ok(bytes) = host.config_files().read(&path)
+        && let Ok(src) = std::str::from_utf8(&bytes)
+    {
+        return QuestBook::from_toml(src);
+    }
+    // Fallback for modpack `.hpack` overrides stored in `horizon-mods/.horizon-mod-data/progression_book/quests.toml`.
+    if let Ok(path) = ConfigPath::new("quests.toml")
+        && let Ok(bytes) = host.data_files().read(&path)
+        && let Ok(src) = std::str::from_utf8(&bytes)
+    {
+        return QuestBook::from_toml(src);
+    }
+    QuestBook::default_skyblock()
 }
 
 fn load_teams(host: &dyn ServerHost) -> TeamStore {
