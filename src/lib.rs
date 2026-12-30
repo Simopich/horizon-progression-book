@@ -26,7 +26,7 @@ use mod_api::{
 
 use config::{
     BOOK_ITEM_ID, ItemAmount, MENU_ID, NodeShape, PERKS, PerkKind, QUEST_CONFIG_PATH, QuestBook,
-    VIEW_PERKS, VIEW_TEAMS,
+    QuestGoal, VIEW_PERKS, VIEW_TEAMS,
 };
 use state::{GuiSnapshot, NO_QUEST_SELECTED, PerkAction, PlayerProgress, QuestStatus};
 use teams::{TEAMS_DATA_PATH, TeamStore};
@@ -483,6 +483,44 @@ fn handle_team_join(host: &mut dyn ServerHost, player: PlayerRef, team_name: &st
     }
 }
 
+const MAX_TASK_CHIPS: usize = 5;
+
+fn task_chip_rect(slot: usize) -> [f32; 4] {
+    [INSP_X + 7.0 + (slot as f32) * 22.0, INSP_Y + 91.0, 20.0, 20.0]
+}
+
+/// Returns `(item_id, required_count, is_or_choice)` for up to `MAX_TASK_CHIPS` required items.
+fn goal_item_chips(goal: &QuestGoal) -> Vec<(String, u32, bool)> {
+    match goal {
+        QuestGoal::AnyItem { items, count } => items
+            .iter()
+            .take(MAX_TASK_CHIPS)
+            .map(|id| (id.clone(), *count, true))
+            .collect(),
+        QuestGoal::AllItems { items } => items
+            .iter()
+            .take(MAX_TASK_CHIPS)
+            .map(|ia| (ia.item_id.clone(), ia.count, false))
+            .collect(),
+        QuestGoal::CompletedQuests { .. } => Vec::new(),
+    }
+}
+
+fn pretty_item_name(item_id: &str) -> String {
+    let raw = item_id.split_once(':').map_or(item_id, |(_, path)| path);
+    raw.split('_')
+        .filter(|s| !s.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn draw_item_icon(draw: &mut dyn DrawContext, host: &dyn ClientHost, item_id: &str, at: [f32; 2]) {
     if let Ok(ident) = Identifier::parse(item_id)
         && let Some(key) = host.item_key(&ident)
@@ -796,6 +834,25 @@ impl MenuPart for ProgressionMenu {
             return;
         }
         if view != VIEW_TEAMS {
+            if let Some(spec) = book.quest_by_id(snap.progress.selected_quest) {
+                for (slot, (item_id, count, is_or)) in
+                    goal_item_chips(&spec.goal).into_iter().enumerate()
+                {
+                    if point_in(task_chip_rect(slot), event.at) {
+                        event.lines.push(pretty_item_name(&item_id));
+                        event.lines.push(item_id);
+                        event.lines.push(if is_or {
+                            format!("Need: x{count} (any option)")
+                        } else {
+                            format!("Need: x{count} (required)")
+                        });
+                        event
+                            .lines
+                            .push("JEI: [R] Recipe  [U] Uses  [A] Pin".to_owned());
+                        return;
+                    }
+                }
+            }
             for quest in book.chapter_quests(view) {
                 let rect = node_rect(quest, snap.progress.pan_x, snap.progress.pan_y);
                 if is_node_visible(rect) && point_in(rect, event.at) {
@@ -1065,22 +1122,57 @@ fn draw_quest_graph_view(
     }
 
     y = oy + INSP_Y + 80.0;
-    draw.text("TASK", [ox + INSP_X + 7.0, y], COL_TEXT_DIM, false);
+    let chips = goal_item_chips(&spec.goal);
+    let task_hdr = if matches!(&spec.goal, QuestGoal::AnyItem { items, .. } if items.len() > 1) {
+        "TASK (ANY)"
+    } else if matches!(spec.goal, QuestGoal::AllItems { .. }) {
+        "TASK (ALL)"
+    } else {
+        "TASK"
+    };
+    draw.text(task_hdr, [ox + INSP_X + 7.0, y], COL_TEXT_DIM, false);
     let pct = snap.selected_percent;
     draw.text(&format!("{pct}%"), [ox + INSP_X + INSP_W - 28.0, y], COL_CYAN, false);
-    y += 10.0;
-    for line in wrap_text(&spec.task_label, 21).into_iter().take(2) {
-        draw.text(&line, [ox + INSP_X + 7.0, y], COL_TEXT, false);
-        y += 9.5;
-    }
-    let pbar_w = INSP_W - 16.0;
-    draw_box(draw, [ox + INSP_X + 7.0, y + 1.0, pbar_w, 7.0], COL_BORDER, 0xFF10_141C);
-    let pfill_w = ((pct as f32 / 100.0) * (pbar_w - 2.0)).clamp(0.0, pbar_w - 2.0);
-    if pfill_w > 0.0 {
-        draw.fill([ox + INSP_X + 8.0, y + 2.0, pfill_w, 5.0], if pct >= 100 { COL_EMERALD } else { COL_BLUE });
+
+    if chips.is_empty() {
+        y += 10.0;
+        for line in wrap_text(&spec.task_label, 21).into_iter().take(2) {
+            draw.text(&line, [ox + INSP_X + 7.0, y], COL_TEXT, false);
+            y += 9.5;
+        }
+        let pbar_w = INSP_W - 16.0;
+        draw_box(draw, [ox + INSP_X + 7.0, y + 1.0, pbar_w, 7.0], COL_BORDER, 0xFF10_141C);
+        let pfill_w = ((pct as f32 / 100.0) * (pbar_w - 2.0)).clamp(0.0, pbar_w - 2.0);
+        if pfill_w > 0.0 {
+            draw.fill([ox + INSP_X + 8.0, y + 2.0, pfill_w, 5.0], if pct >= 100 { COL_EMERALD } else { COL_BLUE });
+        }
+    } else {
+        for (slot, (item_id, count, _)) in chips.iter().enumerate() {
+            let r = task_chip_rect(slot);
+            let hovered = point_in(r, mouse);
+            draw_box(
+                draw,
+                [ox + r[0], oy + r[1], r[2], r[3]],
+                if hovered { COL_GOLD } else { COL_BORDER_BRIGHT },
+                0xFF10_141C,
+            );
+            draw_item_icon(draw, host, item_id, [ox + r[0] + 2.0, oy + r[1] + 2.0]);
+            if *count > 1 {
+                let lbl = if *count > 99 { "99+".to_owned() } else { format!("{count}") };
+                let tx = ox + r[0] + r[2] - (lbl.len() as f32 * 5.0) - 1.0;
+                draw.text(&lbl, [tx, oy + r[1] + 11.0], 0xFFFF_FFFF, true);
+            }
+        }
+        let pbar_w = INSP_W - 16.0;
+        let py = oy + INSP_Y + 114.0;
+        draw_box(draw, [ox + INSP_X + 7.0, py, pbar_w, 6.0], COL_BORDER, 0xFF10_141C);
+        let pfill_w = ((pct as f32 / 100.0) * (pbar_w - 2.0)).clamp(0.0, pbar_w - 2.0);
+        if pfill_w > 0.0 {
+            draw.fill([ox + INSP_X + 8.0, py + 1.0, pfill_w, 4.0], if pct >= 100 { COL_EMERALD } else { COL_BLUE });
+        }
     }
 
-    y = oy + INSP_Y + 122.0;
+    y = oy + INSP_Y + 124.0;
     draw.text("REWARDS", [ox + INSP_X + 7.0, y], COL_TEXT_DIM, false);
     y += 10.0;
     for line in wrap_text(&spec.reward_hint, 21).into_iter().take(2) {
