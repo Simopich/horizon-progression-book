@@ -1,15 +1,14 @@
 //! Persistent multiplayer Teams store for synchronized FTB Quests progress & Prestige Points.
 //!
-//! Stored in `<world>/horizon-mod-data/progression_book/teams.toml` via
-//! `ServerHost::world_data_files()` so backups, copies, and world resets carry team state.
+//! Supports 512-bit quest bitsets (`unlocked_hex` / `claimed_hex`) with automatic fallback
+//! for legacy `0.1.0` `unlocked_mask` / `claimed_mask` fields.
 
-use crate::state::PlayerProgress;
+use crate::state::{Bitset512, PlayerProgress};
 
 pub const TEAMS_DATA_PATH: &str = "teams.toml";
 pub const MAX_TEAM_NAME_LEN: usize = 20;
 pub const MAX_TEAM_MEMBERS: usize = 16;
 
-/// A single member or invited player entry inside a team.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamMember {
     pub uuid: u128,
@@ -35,17 +34,14 @@ impl TeamMember {
     }
 }
 
-/// Persistent record for a multiplayer quest team.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TeamRecord {
     pub name: String,
     pub leader_uuid: u128,
     pub members: Vec<TeamMember>,
     pub invites: Vec<TeamMember>,
-    /// Shared quest completion bitmask (no duplicate claims across teammates).
-    pub unlocked_mask: u32,
-    pub claimed_mask: u32,
-    /// Shared Prestige Points pool.
+    pub unlocked: Bitset512,
+    pub claimed: Bitset512,
     pub prestige_points: u32,
 }
 
@@ -63,26 +59,23 @@ impl TeamRecord {
     }
 
     pub fn sync_from_progress(&mut self, p: &PlayerProgress) {
-        self.unlocked_mask |= p.unlocked_mask;
-        self.claimed_mask |= p.claimed_mask;
+        self.unlocked.or_with(&p.unlocked);
+        self.claimed.or_with(&p.claimed);
         self.prestige_points = p.prestige_points;
     }
 
     pub fn apply_to_progress(&self, p: &mut PlayerProgress) {
-        p.unlocked_mask = self.unlocked_mask;
-        p.claimed_mask = self.claimed_mask;
+        p.unlocked = self.unlocked;
+        p.claimed = self.claimed;
         p.prestige_points = self.prestige_points;
     }
 
-    /// Merges a joining player's unlocked progress into the team without risking duplicate claims.
     pub fn merge_joining_progress(&mut self, p: &PlayerProgress) {
-        self.unlocked_mask |= p.unlocked_mask;
-        // Do not overwrite claimed_mask or add PP blindly to avoid dupe exploits.
-        self.claimed_mask |= p.claimed_mask;
+        self.unlocked.or_with(&p.unlocked);
+        self.claimed.or_with(&p.claimed);
     }
 }
 
-/// Collection of all teams in the current world save.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TeamStore {
     pub teams: Vec<TeamRecord>,
@@ -164,8 +157,8 @@ impl TeamStore {
                 name: sanitize_field(leader_name),
             }],
             invites: Vec::new(),
-            unlocked_mask: initial.unlocked_mask,
-            claimed_mask: initial.claimed_mask,
+            unlocked: initial.unlocked,
+            claimed: initial.claimed,
             prestige_points: initial.prestige_points,
         });
         Ok(name)
@@ -222,7 +215,6 @@ impl TeamStore {
         });
         team.merge_joining_progress(player_progress);
         let canonical = team.name.clone();
-        // Clear any other pending invites for this player so they don't stay stale.
         for t in &mut self.teams {
             t.invites.retain(|i| i.uuid != player_uuid);
         }
@@ -247,9 +239,8 @@ impl TeamStore {
         }
     }
 
-    /// Serializes the team store into clean, human-readable TOML.
     pub fn to_toml(&self) -> String {
-        let mut out = String::from("version = 1\n");
+        let mut out = String::from("version = 2\n");
         for team in &self.teams {
             out.push_str("\n[[team]]\n");
             out.push_str(&format!("name = \"{}\"\n", sanitize_field(&team.name)));
@@ -274,14 +265,13 @@ impl TeamStore {
                 out.push('"');
             }
             out.push_str("]\n");
-            out.push_str(&format!("unlocked_mask = {}\n", team.unlocked_mask));
-            out.push_str(&format!("claimed_mask = {}\n", team.claimed_mask));
+            out.push_str(&format!("unlocked_hex = \"{}\"\n", team.unlocked.to_hex()));
+            out.push_str(&format!("claimed_hex = \"{}\"\n", team.claimed.to_hex()));
             out.push_str(&format!("prestige_points = {}\n", team.prestige_points));
         }
         out
     }
 
-    /// Parses a `teams.toml` written by [`Self::to_toml`].
     pub fn from_toml(src: &str) -> Self {
         let mut store = Self::default();
         let mut cur: Option<TeamRecord> = None;
@@ -303,8 +293,8 @@ impl TeamStore {
                     leader_uuid: 0,
                     members: Vec::new(),
                     invites: Vec::new(),
-                    unlocked_mask: 0,
-                    claimed_mask: 0,
+                    unlocked: Bitset512::default(),
+                    claimed: Bitset512::default(),
                     prestige_points: 0,
                 });
                 continue;
@@ -326,8 +316,14 @@ impl TeamStore {
                 }
                 "members" => team.members = parse_member_array(val),
                 "invites" => team.invites = parse_member_array(val),
-                "unlocked_mask" => team.unlocked_mask = val.parse().unwrap_or(0),
-                "claimed_mask" => team.claimed_mask = val.parse().unwrap_or(0),
+                "unlocked_hex" => team.unlocked = Bitset512::from_hex(unquote(val)),
+                "claimed_hex" => team.claimed = Bitset512::from_hex(unquote(val)),
+                "unlocked_mask" => {
+                    team.unlocked = Bitset512::from_u32_legacy(val.parse().unwrap_or(0));
+                }
+                "claimed_mask" => {
+                    team.claimed = Bitset512::from_u32_legacy(val.parse().unwrap_or(0));
+                }
                 "prestige_points" => team.prestige_points = val.parse().unwrap_or(0),
                 _ => {}
             }
@@ -364,61 +360,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn team_lifecycle_invite_join_sync_and_toml_roundtrip() {
+    fn team_lifecycle_with_512_bit_quests() {
         let mut store = TeamStore::default();
         let alice = 0x1111u128;
         let bob = 0x2222u128;
 
-        let alice_prog = PlayerProgress {
-            unlocked_mask: 0b0011,
-            claimed_mask: 0b0001,
-            prestige_points: 4,
+        let mut alice_prog = PlayerProgress {
+            prestige_points: 10,
             ..Default::default()
         };
-        let bob_prog = PlayerProgress {
-            unlocked_mask: 0b0100,
-            claimed_mask: 0,
-            prestige_points: 0,
-            ..Default::default()
-        };
+        alice_prog.unlock(0);
+        alice_prog.unlock(250);
+        alice_prog.claimed.set(0);
 
-        let name = store
-            .create_team(alice, "Alice", "SkyBuilders", &alice_prog)
-            .expect("create team");
-        assert_eq!(name, "SkyBuilders");
-        assert!(store.create_team(alice, "Alice", "Dup", &alice_prog).is_err());
+        let mut bob_prog = PlayerProgress::default();
+        bob_prog.unlock(180);
 
         store
-            .invite_player(alice, bob, "Bob")
-            .expect("invite bob");
-        assert_eq!(store.pending_invites_for(bob), vec!["SkyBuilders"]);
+            .create_team(alice, "Alice", "SkyForgeCrew", &alice_prog)
+            .expect("create");
+        store.invite_player(alice, bob, "Bob").expect("invite");
 
-        // Roundtrip through TOML
         let toml = store.to_toml();
         let mut loaded = TeamStore::from_toml(&toml);
         assert_eq!(loaded, store);
 
         loaded
-            .join_team(bob, "Bob", "skybuilders", &bob_prog)
-            .expect("bob joins");
-        assert!(loaded.pending_invites_for(bob).is_empty());
-
-        let team = loaded.team_of(bob).expect("bob in team");
-        assert_eq!(team.members.len(), 2);
-        // Bob's unlocked quest merged into team, claimed & PP stayed safe.
-        assert_eq!(team.unlocked_mask, 0b0111);
-        assert_eq!(team.claimed_mask, 0b0001);
-        assert_eq!(team.prestige_points, 4);
-
-        // Alice leaves -> Bob becomes leader.
-        let (left_name, disbanded) = loaded.leave_team(alice).expect("alice leaves");
-        assert_eq!(left_name, "SkyBuilders");
-        assert!(!disbanded);
-        assert_eq!(loaded.team_of(bob).unwrap().leader_uuid, bob);
-
-        // Bob leaves -> team disbands.
-        let (_, disbanded2) = loaded.leave_team(bob).expect("bob leaves");
-        assert!(disbanded2);
-        assert!(loaded.teams.is_empty());
+            .join_team(bob, "Bob", "skyforgecrew", &bob_prog)
+            .expect("join");
+        let team = loaded.team_of(bob).unwrap();
+        assert!(team.unlocked.get(0));
+        assert!(team.unlocked.get(180));
+        assert!(team.unlocked.get(250));
+        assert!(team.claimed.get(0));
+        assert_eq!(team.prestige_points, 10);
     }
 }

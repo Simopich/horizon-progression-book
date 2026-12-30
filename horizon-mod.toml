@@ -1,7 +1,7 @@
 id = "progression_book"
 name = "Progression Book"
-version = "0.1.0"
-description = "Lightweight SkyFactory 4-style Progression & Prestige Book for Horizon Skyblock with 4 chapters, 16 milestones, claimable item rewards, persistent Prestige Points, /prestige command, and toggleable/repeatable perks shop."
+version = "0.2.0"
+description = "Dynamic FTB Quests-style Progression & Prestige Book for Horizon with up to 512 quests, scrollable chapters, pannable node-graph canvas, full TOML quest definitions, AllItems/AnyItem/CompletedQuests goals, 12 Prestige perks, and multiplayer /qteam sync."
 authors = ["Simopich"]
 license = "MIT"
 api = "0.2"
@@ -9,5 +9,5 @@ side = "both"
 capabilities = ["registries"]
 
 [wasm]
-sha512 = "ae5889b070debfaaecaee8e25de79754fe85e28a766756a9fba1e4976da4d107005c096e035c9853c04b130b45fee740f04bdfb293a1611c67f5b1db796c5f58"
+sha512 = "a7dd7b5798b549883ba80198b033b0fe7cfe659f613318e9461b573b6397f9beec719e345c89f273f1924e7cc1390f8459336255f705e67ec26a96f46e73eeca"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

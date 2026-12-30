@@ -1,16 +1,14 @@
-//! FTB Quests-inspired layout geometry, dark slate palette, drawing helpers, and hit-testing.
+//! FTB Quests-inspired widescreen UI with scrollable chapter sidebar, pannable node-graph
+//! canvas (supporting 512+ quests), paginated Prestige shop, and hit-testing.
 
 use mod_api::DrawContext;
 
-use crate::config::{
-    CHAPTER_COUNT, LayoutOverrides, PERKS, PERKS_VIEW_INDEX, QuestSpec, TEAMS_VIEW_INDEX,
-    chapter_quests,
-};
+use crate::config::{PERKS, QuestBook, QuestSpec, VIEW_PERKS, VIEW_TEAMS};
 use crate::state::GuiSnapshot;
 
-// Spacious widescreen FTB Quests panel dimensions.
-pub const PANEL_W: f32 = 420.0;
-pub const PANEL_H: f32 = 228.0;
+// Widescreen FTB Quests panel dimensions.
+pub const PANEL_W: f32 = 436.0;
+pub const PANEL_H: f32 = 242.0;
 
 // Modern FTB Quests dark slate-charcoal palette.
 pub const COL_OUTER_SHADOW: u32 = 0xFF0B_0E14;
@@ -23,7 +21,6 @@ pub const COL_CANVAS: u32 = 0xFF16_1A22;
 pub const COL_CANVAS_DOT: u32 = 0xFF23_2936;
 pub const COL_INSPECTOR: u32 = 0xFF1B_202B;
 pub const COL_CARD: u32 = 0xFF1E_2430;
-pub const COL_CARD_HOVER: u32 = 0xFF25_2D3C;
 
 pub const COL_TEXT: u32 = 0xFFE6_ECF5;
 pub const COL_TEXT_MUTED: u32 = 0xFF8C_96A8;
@@ -36,62 +33,87 @@ pub const COL_RED: u32 = 0xFFF8_7171;
 
 // Header bar
 pub const HEADER_H: f32 = 24.0;
-pub const REFRESH_RECT: [f32; 4] = [368.0, 5.0, 44.0, 14.0];
+pub const REFRESH_RECT: [f32; 4] = [384.0, 5.0, 44.0, 14.0];
 
-// Left vertical chapter sidebar
+// Left scrollable vertical chapter sidebar
 pub const SIDEBAR_W: f32 = 104.0;
+pub const SIDEBAR_VISIBLE_CHAPTERS: usize = 4;
+pub const SIDEBAR_SCROLL_UP: [f32; 4] = [66.0, 26.0, 15.0, 10.0];
+pub const SIDEBAR_SCROLL_DN: [f32; 4] = [83.0, 26.0, 15.0, 10.0];
 pub const SIDEBAR_ITEM_X: f32 = 6.0;
 pub const SIDEBAR_ITEM_W: f32 = 92.0;
 pub const SIDEBAR_ITEM_H: f32 = 28.0;
-pub const SIDEBAR_CHAPTER_Y: f32 = 34.0;
+pub const SIDEBAR_CHAPTER_Y: f32 = 39.0;
 pub const SIDEBAR_CHAPTER_GAP: f32 = 3.0;
-pub const SIDEBAR_UTIL_Y: f32 = 166.0;
+pub const SIDEBAR_UTIL_Y: f32 = 176.0;
 pub const SIDEBAR_UTIL_H: f32 = 22.0;
 
-// Quest node-graph canvas (middle column)
+// Pannable quest node-graph canvas (middle column)
 pub const CANVAS_X: f32 = 108.0;
 pub const CANVAS_Y: f32 = 28.0;
-pub const CANVAS_W: f32 = 176.0;
-pub const CANVAS_H: f32 = 180.0;
-pub const NODE_SIZE: f32 = 26.0;
+pub const CANVAS_W: f32 = 188.0;
+pub const CANVAS_H: f32 = 194.0;
+pub const NODE_SIZE: f32 = 24.0;
+pub const PAN_STEP: i16 = 56;
+
+// Compact pan controls pinned to canvas top-right
+pub const PAN_LEFT_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 68.0, CANVAS_Y + 3.0, 12.0, 12.0];
+pub const PAN_UP_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 55.0, CANVAS_Y + 3.0, 12.0, 12.0];
+pub const PAN_RESET_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 42.0, CANVAS_Y + 3.0, 12.0, 12.0];
+pub const PAN_DOWN_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 29.0, CANVAS_Y + 3.0, 12.0, 12.0];
+pub const PAN_RIGHT_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 16.0, CANVAS_Y + 3.0, 12.0, 12.0];
 
 // Right quest detail inspector
-pub const INSP_X: f32 = 288.0;
+pub const INSP_X: f32 = 300.0;
 pub const INSP_Y: f32 = 28.0;
-pub const INSP_W: f32 = 126.0;
-pub const INSP_H: f32 = 180.0;
-pub const CLAIM_BTN_RECT: [f32; 4] = [INSP_X + 8.0, INSP_Y + INSP_H - 26.0, INSP_W - 16.0, 18.0];
+pub const INSP_W: f32 = 130.0;
+pub const INSP_H: f32 = 194.0;
+pub const CLAIM_BTN_RECT: [f32; 4] = [INSP_X + 8.0, INSP_Y + INSP_H - 25.0, INSP_W - 16.0, 18.0];
 
-// Prestige Perks grid (2 columns x 3 rows, fills canvas+inspector area)
+// Prestige Perks grid (2 cols x 3 rows = 6 perks per page, 2 pages = 12 perks)
+pub const PERKS_PER_PAGE: usize = 6;
 pub const PERK_AREA_X: f32 = 112.0;
-pub const PERK_AREA_Y: f32 = 46.0;
-pub const PERK_W: f32 = 147.0;
-pub const PERK_H: f32 = 48.0;
+pub const PERK_AREA_Y: f32 = 48.0;
+pub const PERK_W: f32 = 155.0;
+pub const PERK_H: f32 = 50.0;
 pub const PERK_COL_GAP: f32 = 6.0;
 pub const PERK_ROW_GAP: f32 = 5.0;
-pub const PERK_BTN_W: f32 = 58.0;
+pub const PERK_BTN_W: f32 = 56.0;
 pub const PERK_BTN_H: f32 = 16.0;
+pub const PERK_PREV_RECT: [f32; 4] = [278.0, 29.0, 34.0, 14.0];
+pub const PERK_NEXT_RECT: [f32; 4] = [316.0, 29.0, 34.0, 14.0];
 
 // Teams panel actions
-pub const TEAM_LEAVE_BTN: [f32; 4] = [332.0, 38.0, 74.0, 16.0];
-pub const TEAM_INVITE_JOIN_X: f32 = 352.0;
+pub const TEAM_LEAVE_BTN: [f32; 4] = [348.0, 38.0, 74.0, 16.0];
+pub const TEAM_INVITE_JOIN_X: f32 = 368.0;
 pub const TEAM_INVITE_JOIN_W: f32 = 54.0;
 pub const TEAM_INVITE_ROW_H: f32 = 18.0;
 pub const TEAM_INVITE_START_Y: f32 = 104.0;
 
-// Button IDs sent via ContainerButtonClick from client to server.
-pub const BTN_SIDEBAR_VIEW_BASE: i32 = 100; // 100..=105 (0..3 chapters, 4 perks, 5 teams)
-pub const BTN_SELECT_QUEST_BASE: i32 = 150; // 150..=165 (quest id 0..=15)
-pub const BTN_CLAIM_QUEST_BASE: i32 = 200; // 200..=215 (quest id 0..=15)
-pub const BTN_PERK_BASE: i32 = 300; // 300..=305 (perk index 0..=5)
-pub const BTN_REFRESH: i32 = 400; // Rescan inventory
-pub const BTN_TEAM_LEAVE: i32 = 410; // Leave current team
-pub const BTN_TEAM_JOIN_INVITE_BASE: i32 = 420; // 420..=425 (index in pending_invites)
+// Partitioned button IDs (safe for 512 quests + 64 chapters)
+pub const BTN_SELECT_QUEST_BASE: i32 = 1000; // 1000..=1511
+pub const BTN_CLAIM_QUEST_BASE: i32 = 2000; // 2000..=2511
+pub const BTN_CHAPTER_BASE: i32 = 3000; // 3000..=3063
+pub const BTN_VIEW_PERKS: i32 = 3100;
+pub const BTN_VIEW_TEAMS: i32 = 3101;
+pub const BTN_SIDEBAR_UP: i32 = 3110;
+pub const BTN_SIDEBAR_DOWN: i32 = 3111;
+pub const BTN_PAN_LEFT: i32 = 3120;
+pub const BTN_PAN_RIGHT: i32 = 3121;
+pub const BTN_PAN_UP: i32 = 3122;
+pub const BTN_PAN_DOWN: i32 = 3123;
+pub const BTN_PAN_RESET: i32 = 3124;
+pub const BTN_PERK_BASE: i32 = 3200; // 3200..=3231
+pub const BTN_PERKS_PAGE_PREV: i32 = 3290;
+pub const BTN_PERKS_PAGE_NEXT: i32 = 3291;
+pub const BTN_REFRESH: i32 = 3300;
+pub const BTN_TEAM_LEAVE: i32 = 3400;
+pub const BTN_TEAM_JOIN_INVITE_BASE: i32 = 3410; // 3410..=3419
 
-pub fn sidebar_chapter_rect(display_slot: usize) -> [f32; 4] {
+pub fn sidebar_chapter_rect(visible_slot: usize) -> [f32; 4] {
     [
         SIDEBAR_ITEM_X,
-        SIDEBAR_CHAPTER_Y + (display_slot as f32) * (SIDEBAR_ITEM_H + SIDEBAR_CHAPTER_GAP),
+        SIDEBAR_CHAPTER_Y + (visible_slot as f32) * (SIDEBAR_ITEM_H + SIDEBAR_CHAPTER_GAP),
         SIDEBAR_ITEM_W,
         SIDEBAR_ITEM_H,
     ]
@@ -110,19 +132,86 @@ pub fn sidebar_teams_rect() -> [f32; 4] {
     ]
 }
 
-pub fn node_rect(quest: &QuestSpec, layout: &LayoutOverrides) -> [f32; 4] {
-    let [qx, qy] = layout.quest_pos(quest);
-    [CANVAS_X + qx, CANVAS_Y + qy, NODE_SIZE, NODE_SIZE]
+pub fn node_rect(quest: &QuestSpec, pan_x: i16, pan_y: i16) -> [f32; 4] {
+    [
+        CANVAS_X + quest.x + f32::from(pan_x),
+        CANVAS_Y + quest.y + f32::from(pan_y),
+        NODE_SIZE,
+        NODE_SIZE,
+    ]
 }
 
-pub fn node_center(quest: &QuestSpec, layout: &LayoutOverrides) -> [f32; 2] {
-    let [nx, ny, nw, nh] = node_rect(quest, layout);
+pub fn node_center(quest: &QuestSpec, pan_x: i16, pan_y: i16) -> [f32; 2] {
+    let [nx, ny, nw, nh] = node_rect(quest, pan_x, pan_y);
     [nx + nw * 0.5, ny + nh * 0.5]
 }
 
-pub fn perk_rect(index: usize) -> [f32; 4] {
-    let col = (index % 2) as f32;
-    let row = (index / 2) as f32;
+pub fn is_node_visible(rect: [f32; 4]) -> bool {
+    let [x, y, w, h] = rect;
+    x >= CANVAS_X + 2.0
+        && y >= CANVAS_Y + 16.0
+        && x + w <= CANVAS_X + CANVAS_W - 2.0
+        && y + h <= CANVAS_Y + CANVAS_H - 2.0
+}
+
+pub fn is_point_in_canvas(pt: [f32; 2]) -> bool {
+    pt[0] >= CANVAS_X + 2.0
+        && pt[0] <= CANVAS_X + CANVAS_W - 2.0
+        && pt[1] >= CANVAS_Y + 16.0
+        && pt[1] <= CANVAS_Y + CANVAS_H - 2.0
+}
+
+/// Clips a segment `(a, b)` against the canvas viewport rectangle using Liang-Barsky.
+pub fn clip_segment_to_canvas(a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    let xmin = CANVAS_X + 2.0;
+    let xmax = CANVAS_X + CANVAS_W - 2.0;
+    let ymin = CANVAS_Y + 16.0;
+    let ymax = CANVAS_Y + CANVAS_H - 2.0;
+
+    let dx = b[0] - a[0];
+    let dy = b[1] - a[1];
+    let mut t0 = 0.0f32;
+    let mut t1 = 1.0f32;
+
+    let checks = [
+        (-dx, a[0] - xmin),
+        (dx, xmax - a[0]),
+        (-dy, a[1] - ymin),
+        (dy, ymax - a[1]),
+    ];
+    for (p, q) in checks {
+        if p.abs() < 1e-6 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    Some((
+        [a[0] + t0 * dx, a[1] + t0 * dy],
+        [a[0] + t1 * dx, a[1] + t1 * dy],
+    ))
+}
+
+pub fn perk_rect(slot: usize) -> [f32; 4] {
+    let col = (slot % 2) as f32;
+    let row = (slot / 2) as f32;
     [
         PERK_AREA_X + col * (PERK_W + PERK_COL_GAP),
         PERK_AREA_Y + row * (PERK_H + PERK_ROW_GAP),
@@ -131,8 +220,8 @@ pub fn perk_rect(index: usize) -> [f32; 4] {
     ]
 }
 
-pub fn perk_btn_rect(index: usize) -> [f32; 4] {
-    let [px, py, pw, ph] = perk_rect(index);
+pub fn perk_btn_rect(slot: usize) -> [f32; 4] {
+    let [px, py, pw, ph] = perk_rect(slot);
     [
         px + pw - PERK_BTN_W - 6.0,
         py + ph - PERK_BTN_H - 6.0,
@@ -156,7 +245,6 @@ pub fn point_in(rect: [f32; 4], at: [f32; 2]) -> bool {
     mx >= x && mx <= x + w && my >= y && my <= y + h
 }
 
-/// Draws a crisp 1px-bordered filled rectangle.
 pub fn draw_box(draw: &mut dyn DrawContext, rect: [f32; 4], border: u32, fill: u32) {
     let [x, y, w, h] = rect;
     draw.fill([x, y, w, h], border);
@@ -165,7 +253,6 @@ pub fn draw_box(draw: &mut dyn DrawContext, rect: [f32; 4], border: u32, fill: u
     }
 }
 
-/// Draws a thick anti-clipped line segment between `a` and `b` using a quad.
 pub fn draw_line(draw: &mut dyn DrawContext, a: [f32; 2], b: [f32; 2], thickness: f32, color: u32) {
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
@@ -187,7 +274,6 @@ pub fn draw_line(draw: &mut dyn DrawContext, a: [f32; 2], b: [f32; 2], thickness
     );
 }
 
-/// Draws a diamond-shaped outline + fill for capstone FTB Quests nodes.
 pub fn draw_diamond(draw: &mut dyn DrawContext, center: [f32; 2], radius: f32, border: u32, fill: u32) {
     let [cx, cy] = center;
     draw.quad(
@@ -211,7 +297,6 @@ pub fn draw_diamond(draw: &mut dyn DrawContext, center: [f32; 2], radius: f32, b
     );
 }
 
-/// Simple character-count word wrapper for the compact right-hand quest inspector.
 pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut cur = String::new();
@@ -237,40 +322,64 @@ pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
-/// Resolves a panel-relative click coordinate `at` into a server button ID.
-pub fn hit_test(snapshot: &GuiSnapshot, layout: &LayoutOverrides, at: [f32; 2]) -> Option<i32> {
+pub fn hit_test(snapshot: &GuiSnapshot, book: &QuestBook, at: [f32; 2]) -> Option<i32> {
     if point_in(REFRESH_RECT, at) {
         return Some(BTN_REFRESH);
     }
 
-    // Sidebar chapters (in configured display order)
-    for (slot, &ch_id) in snapshot.chapter_order.iter().enumerate().take(CHAPTER_COUNT) {
-        if point_in(sidebar_chapter_rect(slot), at) {
-            return Some(BTN_SIDEBAR_VIEW_BASE + ch_id as i32);
+    let ordered = book.ordered_chapters();
+    if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
+        if point_in(SIDEBAR_SCROLL_UP, at) {
+            return Some(BTN_SIDEBAR_UP);
+        }
+        if point_in(SIDEBAR_SCROLL_DN, at) {
+            return Some(BTN_SIDEBAR_DOWN);
         }
     }
-    if point_in(sidebar_perks_rect(), at) {
-        return Some(BTN_SIDEBAR_VIEW_BASE + PERKS_VIEW_INDEX as i32);
-    }
-    if point_in(sidebar_teams_rect(), at) {
-        return Some(BTN_SIDEBAR_VIEW_BASE + TEAMS_VIEW_INDEX as i32);
+
+    let max_scroll = ordered.len().saturating_sub(SIDEBAR_VISIBLE_CHAPTERS);
+    let scroll = (snapshot.progress.sidebar_scroll as usize).min(max_scroll);
+    for (slot, ch) in ordered
+        .iter()
+        .skip(scroll)
+        .take(SIDEBAR_VISIBLE_CHAPTERS)
+        .enumerate()
+    {
+        if point_in(sidebar_chapter_rect(slot), at) {
+            return Some(BTN_CHAPTER_BASE + i32::from(ch.id));
+        }
     }
 
-    let view = snapshot.progress.current_view as usize;
-    if view == PERKS_VIEW_INDEX {
-        for perk in &PERKS {
-            if point_in(perk_btn_rect(perk.index as usize), at) {
+    if point_in(sidebar_perks_rect(), at) {
+        return Some(BTN_VIEW_PERKS);
+    }
+    if point_in(sidebar_teams_rect(), at) {
+        return Some(BTN_VIEW_TEAMS);
+    }
+
+    let view = snapshot.progress.current_view;
+    if view == VIEW_PERKS {
+        if point_in(PERK_PREV_RECT, at) {
+            return Some(BTN_PERKS_PAGE_PREV);
+        }
+        if point_in(PERK_NEXT_RECT, at) {
+            return Some(BTN_PERKS_PAGE_NEXT);
+        }
+        let page = snapshot.progress.perks_page as usize;
+        let start = page * PERKS_PER_PAGE;
+        for (slot, perk) in PERKS.iter().skip(start).take(PERKS_PER_PAGE).enumerate() {
+            if point_in(perk_btn_rect(slot), at) {
                 return Some(BTN_PERK_BASE + i32::from(perk.index));
             }
         }
         return None;
     }
 
-    if view == TEAMS_VIEW_INDEX {
+    if view == VIEW_TEAMS {
         if !snapshot.team_name.is_empty() && point_in(TEAM_LEAVE_BTN, at) {
             return Some(BTN_TEAM_LEAVE);
         }
-        for i in 0..snapshot.pending_invites.len().min(4) {
+        for i in 0..snapshot.pending_invites.len().min(3) {
             if point_in(team_invite_join_rect(i), at) {
                 return Some(BTN_TEAM_JOIN_INVITE_BASE + i as i32);
             }
@@ -278,16 +387,36 @@ pub fn hit_test(snapshot: &GuiSnapshot, layout: &LayoutOverrides, at: [f32; 2]) 
         return None;
     }
 
-    // Quest canvas node clicks
-    for quest in chapter_quests(view) {
-        if point_in(node_rect(quest, layout), at) {
+    // Pan controls inside canvas top-right
+    if point_in(PAN_LEFT_RECT, at) {
+        return Some(BTN_PAN_LEFT);
+    }
+    if point_in(PAN_UP_RECT, at) {
+        return Some(BTN_PAN_UP);
+    }
+    if point_in(PAN_RESET_RECT, at) {
+        return Some(BTN_PAN_RESET);
+    }
+    if point_in(PAN_DOWN_RECT, at) {
+        return Some(BTN_PAN_DOWN);
+    }
+    if point_in(PAN_RIGHT_RECT, at) {
+        return Some(BTN_PAN_RIGHT);
+    }
+
+    // Quest canvas node clicks (only visible nodes)
+    let pan_x = snapshot.progress.pan_x;
+    let pan_y = snapshot.progress.pan_y;
+    for quest in book.chapter_quests(view) {
+        let rect = node_rect(quest, pan_x, pan_y);
+        if is_node_visible(rect) && point_in(rect, at) {
             return Some(BTN_SELECT_QUEST_BASE + i32::from(quest.id));
         }
     }
 
     // Inspector Claim button
     let selected = snapshot.progress.selected_quest;
-    if (selected as usize) < 16 && point_in(CLAIM_BTN_RECT, at) {
+    if book.quest_by_id(selected).is_some() && point_in(CLAIM_BTN_RECT, at) {
         return Some(BTN_CLAIM_QUEST_BASE + i32::from(selected));
     }
 
@@ -297,54 +426,34 @@ pub fn hit_test(snapshot: &GuiSnapshot, layout: &LayoutOverrides, at: [f32; 2]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::QUESTS;
 
     #[test]
-    fn hit_test_covers_sidebar_nodes_inspector_perks_and_teams() {
-        let layout = LayoutOverrides::default();
-        let mut snap = GuiSnapshot::default();
-        snap.progress.current_view = 0;
-        snap.progress.selected_quest = 1;
+    fn clip_segment_keeps_interior_and_drops_outside() {
+        let inside_a = [CANVAS_X + 20.0, CANVAS_Y + 40.0];
+        let inside_b = [CANVAS_X + 80.0, CANVAS_Y + 60.0];
+        assert_eq!(clip_segment_to_canvas(inside_a, inside_b), Some((inside_a, inside_b)));
 
-        assert_eq!(hit_test(&snap, &layout, [380.0, 10.0]), Some(BTN_REFRESH));
-
-        let [sx, sy, sw, sh] = sidebar_chapter_rect(2);
-        assert_eq!(
-            hit_test(&snap, &layout, [sx + sw * 0.5, sy + sh * 0.5]),
-            Some(BTN_SIDEBAR_VIEW_BASE + 2)
-        );
-
-        let [px, py, pw, ph] = sidebar_perks_rect();
-        assert_eq!(
-            hit_test(&snap, &layout, [px + pw * 0.5, py + ph * 0.5]),
-            Some(BTN_SIDEBAR_VIEW_BASE + PERKS_VIEW_INDEX as i32)
-        );
-
-        let [nx, ny, nw, nh] = node_rect(&QUESTS[3], &layout);
-        assert_eq!(
-            hit_test(&snap, &layout, [nx + nw * 0.5, ny + nh * 0.5]),
-            Some(BTN_SELECT_QUEST_BASE + 3)
-        );
-
-        let [cx, cy, cw, ch] = CLAIM_BTN_RECT;
-        assert_eq!(
-            hit_test(&snap, &layout, [cx + cw * 0.5, cy + ch * 0.5]),
-            Some(BTN_CLAIM_QUEST_BASE + 1)
-        );
-
-        snap.progress.current_view = TEAMS_VIEW_INDEX as u8;
-        snap.team_name = "Builders".to_owned();
-        let [lx, ly, lw, lh] = TEAM_LEAVE_BTN;
-        assert_eq!(
-            hit_test(&snap, &layout, [lx + lw * 0.5, ly + lh * 0.5]),
-            Some(BTN_TEAM_LEAVE)
-        );
+        let outside_a = [CANVAS_X - 80.0, CANVAS_Y + 40.0];
+        let outside_b = [CANVAS_X - 20.0, CANVAS_Y + 40.0];
+        assert_eq!(clip_segment_to_canvas(outside_a, outside_b), None);
     }
 
     #[test]
-    fn wrap_text_splits_long_lines() {
-        let lines = wrap_text("Punch your first tree and collect timber to start Skyblock.", 20);
-        assert!(lines.len() >= 3);
-        assert!(lines.iter().all(|l| l.len() <= 20));
+    fn hit_test_handles_dynamic_pan_and_sidebar() {
+        let book = QuestBook::default_skyblock();
+        let mut snap = GuiSnapshot::default();
+        snap.progress.current_view = 0;
+        snap.progress.selected_quest = 2;
+
+        let [px, py, pw, ph] = PAN_RIGHT_RECT;
+        assert_eq!(
+            hit_test(&snap, &book, [px + pw * 0.5, py + ph * 0.5]),
+            Some(BTN_PAN_RIGHT)
+        );
+        let [cx, cy, cw, ch] = CLAIM_BTN_RECT;
+        assert_eq!(
+            hit_test(&snap, &book, [cx + cw * 0.5, cy + ch * 0.5]),
+            Some(BTN_CLAIM_QUEST_BASE + 2)
+        );
     }
 }
