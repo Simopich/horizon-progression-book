@@ -1,0 +1,31 @@
+# Progression Book — Custom Chapter & Quest Ordering / Layout
+#
+# Copy this file to:
+#   <game-or-server-dir>/config/progression_book-quests.toml
+#
+# Chapters are sorted ascending by `order`. Lower numbers appear higher in the sidebar.
+# Quest positions `(x, y)` are in canvas pixels (recommended range: x in 10..144, y in 18..136).
+
+[[chapter]]
+id = 0          # Getting Started
+order = 0
+
+[[chapter]]
+id = 1          # Automation
+order = 1
+
+[[chapter]]
+id = 2          # Farming & Mobs
+order = 2
+
+[[chapter]]
+id = 3          # End Game & Prestige
+order = 3
+
+# Example: move "Gather Wood" slightly and boost its Prestige Point payout
+# [[quest]]
+# id = 0
+# order = 0
+# x = 16.0
+# y = 72.0
+# prestige_points = 2

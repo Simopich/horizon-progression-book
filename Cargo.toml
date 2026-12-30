@@ -1,0 +1,15 @@
+[package]
+name = "progression_book"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Lightweight SkyFactory 4-style Progression & Prestige Book mod for Horizon with custom GUI, 16 milestones across 4 chapters, claimable rewards, Prestige Points, and perks shop."
+
+[package.metadata.horizon]
+sdk = "32847fd831fbc510add5a2596e3350a8df2d0790"
+
+[dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api" }
+
+[dev-dependencies]
+horizon-mod-api = { path = ".horizon/sdk/api/crates/horizon-mod-api", features = ["testing"] }
