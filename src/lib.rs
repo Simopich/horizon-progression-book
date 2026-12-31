@@ -13,39 +13,153 @@ pub mod teams;
 pub mod ui;
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mod_api::{
-    ActiveEffect, ClientHost, Command, CommandArgumentValue, ConfigPath, DrawContext, Flow, Hooks,
-    Host, HostSide, Identifier, InteractionResult, Item, ItemCraftedEvent, ItemPart,
-    ItemPickedUpPostEvent, ItemStack, ItemsEvent, MenuButtonClickEvent, MenuPart, MenuReplace,
-    MenuScreenClickEvent, MenuScreenDrawEvent, MenuScreenEvent, MenuScreenTooltipEvent,
-    PlayerLoggedInEvent, PlayerRef, PlayerRespawnedEvent, Rarity, RegisterCommandsEvent,
-    Registrar, RegistrationContext, RunModCommandEvent, Screen, ServerHost, Text, TooltipEvent,
-    UseItemEvent,
+    ActiveEffect, ClientHost, Command, CommandArgumentValue, ConfigPath, DrawContext, Flow,
+    HandlerThread, Hooks, Host, HostSide, IPayloadContext, IPayloadHandler, Identifier,
+    InteractionResult, Item, ItemCraftedEvent, ItemPart, ItemPickedUpPostEvent, ItemStack,
+    ItemsEvent,
+    MenuButtonClickEvent, MenuPart, MenuReplace, MenuScreenClickEvent, MenuScreenDrawEvent,
+    MenuScreenEvent, MenuScreenTooltipEvent, PayloadBytes, PayloadDeclaration, PayloadDirection,
+    PayloadHandleError, PayloadId, PayloadProtocol, PlayerLoggedInEvent, PlayerRef,
+    PlayerRespawnedEvent, Rarity, RegisterCommandsEvent, Registrar, RegistrationContext,
+    RunModCommandEvent, Screen, ScreenMouseButtonPressedPreEvent,
+    ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent, ScreenMouseScrolledPreEvent,
+    ScreenRenderPostEvent, ScreenWidget, ScreenWidgetClickEvent, ScreenWidgetsEvent, ServerHost,
+    Text, TooltipEvent, UseItemEvent,
 };
 
 use config::{
     BOOK_ITEM_ID, ItemAmount, MENU_ID, NodeShape, PERKS, PerkKind, QUEST_CONFIG_PATH, QuestBook,
     QuestGoal, VIEW_PERKS, VIEW_TEAMS,
 };
-use state::{GuiSnapshot, NO_QUEST_SELECTED, PerkAction, PlayerProgress, QuestStatus};
+use state::{
+    ClaimSummary, GuiSnapshot, NO_QUEST_SELECTED, PerkAction, PlayerProgress, QuestStatus,
+};
 use teams::{TEAMS_DATA_PATH, TeamStore};
 use ui::{
-    BTN_CHAPTER_BASE, BTN_CLAIM_QUEST_BASE, BTN_PAN_DOWN, BTN_PAN_LEFT, BTN_PAN_RESET,
-    BTN_PAN_RIGHT, BTN_PAN_UP, BTN_PERK_BASE, BTN_PERKS_PAGE_NEXT, BTN_PERKS_PAGE_PREV,
-    BTN_REFRESH, BTN_SELECT_QUEST_BASE, BTN_SIDEBAR_DOWN, BTN_SIDEBAR_UP,
-    BTN_TEAM_JOIN_INVITE_BASE, BTN_TEAM_LEAVE, BTN_VIEW_PERKS, BTN_VIEW_TEAMS, CANVAS_H, CANVAS_W,
-    CANVAS_X, CANVAS_Y, CLAIM_BTN_RECT, COL_BG, COL_BLUE, COL_BORDER, COL_BORDER_BRIGHT,
-    COL_CANVAS, COL_CANVAS_DOT, COL_CARD, COL_CYAN, COL_EMERALD, COL_GOLD, COL_HEADER,
-    COL_INSPECTOR, COL_OUTER_SHADOW, COL_RED, COL_SIDEBAR, COL_TEXT, COL_TEXT_DIM, COL_TEXT_MUTED,
-    HEADER_H, INSP_H, INSP_W, INSP_X, INSP_Y, NODE_SIZE, PAN_DOWN_RECT, PAN_LEFT_RECT,
-    PAN_RESET_RECT, PAN_RIGHT_RECT, PAN_STEP, PAN_UP_RECT, PANEL_H, PANEL_W, PERK_NEXT_RECT,
+    BTN_CHAPTER_BASE, BTN_CLAIM_ALL, BTN_CLAIM_QUEST_BASE, BTN_CLOSE_MODAL, BTN_PAN_DOWN,
+    BTN_PAN_LEFT, BTN_PAN_RESET, BTN_PAN_RIGHT, BTN_PAN_UP, BTN_PERK_BASE, BTN_PERKS_PAGE_NEXT,
+    BTN_PERKS_PAGE_PREV, BTN_REFRESH, BTN_SELECT_QUEST_BASE, BTN_SIDEBAR_DOWN, BTN_SIDEBAR_UP,
+    BTN_TEAM_JOIN_INVITE_BASE, BTN_TEAM_LEAVE, BTN_TOGGLE_SIDEBAR, BTN_VIEW_PERKS, BTN_VIEW_TEAMS,
+    CLAIM_ALL_RECT, CLAIM_BTN_RECT, CLAIM_MODAL_OK_RECT, CLAIM_MODAL_RECT, COL_BG, COL_BLUE,
+    COL_BORDER, COL_BORDER_BRIGHT, COL_CANVAS, COL_CANVAS_DOT, COL_CARD, COL_CYAN, COL_EMERALD,
+    COL_GOLD, COL_HEADER, COL_INSPECTOR, COL_OUTER_SHADOW, COL_RED, COL_SIDEBAR, COL_TEXT,
+    COL_TEXT_DIM, COL_TEXT_MUTED, DRAG_THRESHOLD_PX, HEADER_H, INSP_H, INSP_W, INSP_X, INSP_Y,
+    MODAL_MAX_ITEMS, NODE_SIZE, PAN_MAX, PAN_MIN, PAN_STEP, PANEL_H, PANEL_W, PERK_NEXT_RECT,
     PERK_PREV_RECT, PERKS_PER_PAGE, REFRESH_RECT, SIDEBAR_SCROLL_DN, SIDEBAR_SCROLL_UP,
-    SIDEBAR_VISIBLE_CHAPTERS, SIDEBAR_W, TEAM_INVITE_ROW_H, TEAM_INVITE_START_Y, TEAM_LEAVE_BTN,
-    clip_segment_to_canvas, draw_box, draw_diamond, draw_line, hit_test, is_node_visible,
-    is_point_in_canvas, node_center, node_rect, perk_btn_rect, perk_rect, point_in,
-    sidebar_chapter_rect, sidebar_perks_rect, sidebar_teams_rect, team_invite_join_rect, wrap_text,
+    SIDEBAR_VISIBLE_CHAPTERS, TEAM_INVITE_ROW_H, TEAM_INVITE_START_Y, TEAM_LEAVE_BTN,
+    WHEEL_PAN_STEP, canvas_rect, canvas_viewport_rect, clip_segment_to_canvas, content_area_w,
+    content_area_x, draw_box, draw_diamond, draw_line, hit_test, is_node_visible,
+    is_point_in_canvas, modal_item_rect, node_center, node_rect, pan_button_rects, perk_btn_rect,
+    perk_rect, point_in, sidebar_chapter_rect, sidebar_perks_rect, sidebar_teams_rect,
+    sidebar_toggle_rect, sidebar_width, team_invite_join_rect, wrap_text,
 };
+
+const ACTION_PAYLOAD_CHANNEL: &str = "progression_book:action";
+const INV_QUEST_WIDGET_ID: &str = "progression_book:open_quests";
+const ACTION_OPEN_BOOK: u8 = 1;
+const ACTION_PAN_TO: u8 = 2;
+
+fn action_payload_id() -> PayloadId {
+    PayloadId(ACTION_PAYLOAD_CHANNEL.to_owned())
+}
+
+fn is_player_inventory_screen(id: &str, menu: Option<&str>) -> bool {
+    menu.is_none() && (id == "inventory" || id == "creative")
+}
+
+fn is_book_menu_screen(id: &str, menu: Option<&str>) -> bool {
+    id == "inventory" && menu == Some(MENU_ID)
+}
+
+fn inv_button_rect(screen_rect: [f32; 4]) -> [f32; 4] {
+    [screen_rect[0] + 4.0, (screen_rect[1] - 22.0).max(2.0), 20.0, 20.0]
+}
+
+#[derive(Default)]
+struct ClientCanvasState {
+    pressing: bool,
+    dragging: bool,
+    drag_start_mouse: [f32; 2],
+    drag_start_pan: (i16, i16),
+    /// Pending client-side pan offset preview (for silky 60fps drag/wheel before server sync).
+    preview_pan: Option<(f32, f32)>,
+    /// Server-reported pan values when `preview_pan` was set, to know when sync completes.
+    preview_base_server_pan: (i16, i16),
+}
+
+static CLIENT_CANVAS: OnceLock<Mutex<ClientCanvasState>> = OnceLock::new();
+
+fn client_canvas() -> &'static Mutex<ClientCanvasState> {
+    CLIENT_CANVAS.get_or_init(|| Mutex::new(ClientCanvasState::default()))
+}
+
+fn current_effective_pan(server_pan_x: i16, server_pan_y: i16) -> (f32, f32) {
+    if let Ok(mut st) = client_canvas().lock()
+        && let Some(preview) = st.preview_pan
+    {
+        if !st.dragging && (server_pan_x, server_pan_y) != st.preview_base_server_pan {
+            st.preview_pan = None;
+            return (f32::from(server_pan_x), f32::from(server_pan_y));
+        }
+        return preview;
+    }
+    (f32::from(server_pan_x), f32::from(server_pan_y))
+}
+
+fn clear_client_canvas_state() {
+    if let Ok(mut st) = client_canvas().lock() {
+        *st = ClientCanvasState::default();
+    }
+}
+
+fn send_pan_action(host: &dyn ClientHost, pan_x: i16, pan_y: i16) {
+    let mut bytes = Vec::with_capacity(5);
+    bytes.push(ACTION_PAN_TO);
+    bytes.extend_from_slice(&pan_x.to_le_bytes());
+    bytes.extend_from_slice(&pan_y.to_le_bytes());
+    let _ = host.queue_payload_to_server(&action_payload_id(), PayloadBytes(bytes));
+}
+
+struct ActionPayloadHandler;
+
+impl IPayloadHandler for ActionPayloadHandler {
+    fn handle(
+        &self,
+        payload: PayloadBytes,
+        context: &mut dyn IPayloadContext,
+    ) -> Result<(), PayloadHandleError> {
+        let Ok(player) = context.player() else {
+            return Ok(());
+        };
+        let Ok(server) = context.server_host() else {
+            return Ok(());
+        };
+        let data = payload.0;
+        let Some(&opcode) = data.first() else {
+            return Ok(());
+        };
+        match opcode {
+            ACTION_OPEN_BOOK => {
+                let book = load_book(server);
+                open_book_menu(server, player, &book, None, None);
+            }
+            ACTION_PAN_TO if data.len() >= 5 => {
+                let pan_x = i16::from_le_bytes([data[1], data[2]]).clamp(PAN_MIN, PAN_MAX);
+                let pan_y = i16::from_le_bytes([data[3], data[4]]).clamp(PAN_MIN, PAN_MAX);
+                let book = load_book(server);
+                let mut progress = load_progress(server, player);
+                progress.pan_x = pan_x;
+                progress.pan_y = pan_y;
+                open_book_menu(server, player, &book, Some(progress), None);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
 
 fn load_book(host: &dyn Host) -> QuestBook {
     if let Ok(path) = ConfigPath::new(QUEST_CONFIG_PATH)
@@ -218,10 +332,14 @@ fn give_items(host: &mut dyn ServerHost, player: PlayerRef, items: &[ItemAmount]
         let Some(key) = host.item_key(&ident) else {
             continue;
         };
-        let Some(stack) = ItemStack::new(key, reward.count) else {
-            continue;
-        };
-        let _ = player.give_stack(host, stack);
+        let mut remaining = reward.count;
+        while remaining > 0 {
+            let chunk = remaining.min(64);
+            remaining -= chunk;
+            if let Some(stack) = ItemStack::new(key, chunk) {
+                let _ = player.give_stack(host, stack);
+            }
+        }
     }
 }
 
@@ -233,10 +351,14 @@ fn give_static_items(host: &mut dyn ServerHost, player: PlayerRef, items: &[(&st
         let Some(key) = host.item_key(&ident) else {
             continue;
         };
-        let Some(stack) = ItemStack::new(key, count) else {
-            continue;
-        };
-        let _ = player.give_stack(host, stack);
+        let mut remaining = count;
+        while remaining > 0 {
+            let chunk = remaining.min(64);
+            remaining -= chunk;
+            if let Some(stack) = ItemStack::new(key, chunk) {
+                let _ = player.give_stack(host, stack);
+            }
+        }
     }
 }
 
@@ -305,6 +427,7 @@ fn open_book_menu(
     player: PlayerRef,
     book: &QuestBook,
     progress_override: Option<PlayerProgress>,
+    claim_summary: Option<ClaimSummary>,
 ) {
     let (mut progress, percents, _) = scan_player_progress(host, player, book);
     if let Some(p) = progress_override {
@@ -314,6 +437,7 @@ fn open_book_menu(
         progress.pan_x = p.pan_x;
         progress.pan_y = p.pan_y;
         progress.perks_page = p.perks_page;
+        progress.sidebar_collapsed = p.sidebar_collapsed;
     }
     ensure_valid_selection(&mut progress, book);
     save_progress(host, player, &progress);
@@ -338,6 +462,7 @@ fn open_book_menu(
         team_name,
         team_members,
         pending_invites,
+        claim_summary,
     };
 
     let Some(menu_key) = host.menu_keys().into_iter().find(|k| k.id(host) == MENU_ID) else {
@@ -383,7 +508,53 @@ fn handle_claim(host: &mut dyn ServerHost, player: PlayerRef, book: &QuestBook, 
         }
     }
     progress.selected_quest = quest_id;
-    open_book_menu(host, player, book, Some(progress));
+    open_book_menu(host, player, book, Some(progress), None);
+}
+
+fn handle_claim_all(host: &mut dyn ServerHost, player: PlayerRef, book: &QuestBook) {
+    let (mut progress, _, _) = scan_player_progress(host, player, book);
+    let summary = progress.claim_all(book);
+    if summary.quests_claimed == 0 {
+        let _ = player.tell(
+            host,
+            Text::literal("[Quests] No completed unclaimed quests to claim right now."),
+        );
+        open_book_menu(host, player, book, Some(progress), None);
+        return;
+    }
+
+    let (store, team_name) = sync_team_after_mutation(host, player, &progress);
+    let aggregated: Vec<ItemAmount> = summary
+        .items
+        .iter()
+        .map(|(item_id, count)| ItemAmount {
+            item_id: item_id.clone(),
+            count: *count,
+        })
+        .collect();
+    give_items(host, player, &aggregated);
+
+    let _ = player.tell(
+        host,
+        Text::literal(format!(
+            "[Quests] Claimed {} quest(s) across all chapters (+{} PP). Total: {} PP",
+            summary.quests_claimed, summary.total_pp, progress.prestige_points
+        )),
+    );
+    if let Some(tname) = team_name {
+        let who = player_display_name(host, player);
+        notify_teammates(
+            host,
+            &store,
+            &tname,
+            player.uuid(),
+            &format!(
+                "[Quests] {who} claimed {} quest(s) for team '{tname}' (+{} PP -> {} PP).",
+                summary.quests_claimed, summary.total_pp, progress.prestige_points
+            ),
+        );
+    }
+    open_book_menu(host, player, book, Some(progress), Some(summary));
 }
 
 fn handle_perk_click(host: &mut dyn ServerHost, player: PlayerRef, book: &QuestBook, perk_index: u8) {
@@ -429,7 +600,7 @@ fn handle_perk_click(host: &mut dyn ServerHost, player: PlayerRef, book: &QuestB
         }
     }
     progress.current_view = VIEW_PERKS;
-    open_book_menu(host, player, book, Some(progress));
+    open_book_menu(host, player, book, Some(progress), None);
 }
 
 fn handle_team_leave(host: &mut dyn ServerHost, player: PlayerRef) {
@@ -555,7 +726,7 @@ impl ItemPart for GuideBookItem {
             HostSide::Server(server) => {
                 if let Some(player) = server.player(event.player) {
                     let book = load_book(server);
-                    open_book_menu(server, player, &book, None);
+                    open_book_menu(server, player, &book, None, None);
                     return Some(InteractionResult::Success);
                 }
                 Some(InteractionResult::Pass)
@@ -603,9 +774,13 @@ impl MenuPart for ProgressionMenu {
             .unwrap_or_default();
         let progress = &snap.progress;
         let view = progress.current_view;
+        let collapsed = progress.sidebar_collapsed;
+        let sb_w = sidebar_width(collapsed);
+        let (eff_pan_x, eff_pan_y) = current_effective_pan(progress.pan_x, progress.pan_y);
 
         let cursor = host.cursor();
         let mouse = [cursor[0] - ox, cursor[1] - oy];
+        let modal_open = snap.claim_summary.is_some();
 
         // Outer slate-charcoal shell
         draw_box(
@@ -621,17 +796,18 @@ impl MenuPart for ProgressionMenu {
         event.draw.fill([ox + 1.0, oy + HEADER_H, PANEL_W - 2.0, 1.0], COL_BORDER);
 
         draw_item_icon(event.draw, host, BOOK_ITEM_ID, [ox + 6.0, oy + 4.0]);
-        let title_short: String = book.title.chars().take(22).collect();
-        event.draw.text(&title_short, [ox + 26.0, oy + 8.0], COL_TEXT, true);
+        let title_short: String = book.title.chars().take(18).collect();
+        event.draw.text(&title_short, [ox + 25.0, oy + 8.0], COL_TEXT, true);
 
         let team_chip = if snap.team_name.is_empty() {
             "Solo".to_owned()
         } else {
-            format!("Team: {}", snap.team_name)
+            let short: String = snap.team_name.chars().take(9).collect();
+            format!("T:{short}")
         };
         event.draw.text(
             &team_chip,
-            [ox + 158.0, oy + 8.0],
+            [ox + 136.0, oy + 8.0],
             if snap.team_name.is_empty() {
                 COL_TEXT_DIM
             } else {
@@ -641,163 +817,359 @@ impl MenuPart for ProgressionMenu {
         );
 
         let pp_text = format!("{} PP", progress.prestige_points);
-        event.draw.text(&pp_text, [ox + 252.0, oy + 8.0], COL_GOLD, true);
+        event.draw.text(&pp_text, [ox + 200.0, oy + 8.0], COL_GOLD, true);
 
         let total_done = progress.claimed_count();
         let total_quests = book.total_quests().max(1);
         let pct_label = format!("{total_done}/{}", book.total_quests());
-        event.draw.text(&pct_label, [ox + 298.0, oy + 8.0], COL_EMERALD, false);
-        let bar_x = ox + 340.0;
+        event.draw.text(&pct_label, [ox + 241.0, oy + 8.0], COL_EMERALD, false);
+        let bar_x = ox + 274.0;
         let bar_y = oy + 10.0;
-        let bar_w = 38.0;
+        let bar_w = 34.0;
         draw_box(event.draw, [bar_x, bar_y, bar_w, 5.0], COL_BORDER, 0xFF10_141C);
-        let fill_w = ((total_done as f32 / total_quests as f32) * (bar_w - 2.0)).clamp(0.0, bar_w - 2.0);
+        let fill_w =
+            ((total_done as f32 / total_quests as f32) * (bar_w - 2.0)).clamp(0.0, bar_w - 2.0);
         if fill_w > 0.0 {
             event.draw.fill([bar_x + 1.0, bar_y + 1.0, fill_w, 3.0], COL_EMERALD);
         }
 
+        // Claim All button (across ALL chapters)
+        let ready_total = progress.ready_count();
+        let [ax, ay, aw, ah] = CLAIM_ALL_RECT;
+        let claim_all_hover = !modal_open && point_in(CLAIM_ALL_RECT, mouse);
+        let claim_all_label = if ready_total > 0 {
+            format!("Claim All ({ready_total})")
+        } else {
+            "Claim All".to_owned()
+        };
+        let (ca_border, ca_bg, ca_fg) = if ready_total > 0 {
+            (
+                if claim_all_hover { 0xFFFF_F3B0 } else { COL_GOLD },
+                if claim_all_hover { 0xFFB0_7D10 } else { 0xFF7A_5608 },
+                0xFFFF_FFFF,
+            )
+        } else {
+            (
+                if claim_all_hover { COL_BORDER_BRIGHT } else { COL_BORDER },
+                COL_CARD,
+                COL_TEXT_DIM,
+            )
+        };
+        draw_box(event.draw, [ox + ax, oy + ay, aw, ah], ca_border, ca_bg);
+        let ca_text_w = event.draw.text_width(&claim_all_label);
+        let ca_tx = ox + ax + ((aw - ca_text_w) * 0.5).max(2.0);
+        event
+            .draw
+            .text(&claim_all_label, [ca_tx, oy + ay + 3.0], ca_fg, ready_total > 0);
+
+        // Scan button
         let [rx, ry, rw, rh] = REFRESH_RECT;
-        let scan_hover = point_in(REFRESH_RECT, mouse);
+        let scan_hover = !modal_open && point_in(REFRESH_RECT, mouse);
         draw_box(
             event.draw,
             [ox + rx, oy + ry, rw, rh],
             if scan_hover { COL_CYAN } else { COL_BORDER_BRIGHT },
             if scan_hover { 0xFF22_3347 } else { COL_CARD },
         );
-        event.draw.text("Scan", [ox + rx + 11.0, oy + ry + 3.0], COL_TEXT, false);
+        let scan_w = event.draw.text_width("Scan");
+        event.draw.text(
+            "Scan",
+            [ox + rx + ((rw - scan_w) * 0.5).max(2.0), oy + ry + 3.0],
+            COL_TEXT,
+            false,
+        );
 
-        // Left Scrollable Vertical Chapter Sidebar
+        // Left Scrollable Vertical Chapter Sidebar (collapsible)
         event.draw.fill(
-            [ox + 1.0, oy + HEADER_H + 1.0, SIDEBAR_W - 1.0, PANEL_H - HEADER_H - 2.0],
+            [ox + 1.0, oy + HEADER_H + 1.0, sb_w - 1.0, PANEL_H - HEADER_H - 2.0],
             COL_SIDEBAR,
         );
-        event.draw.fill([ox + SIDEBAR_W, oy + HEADER_H + 1.0, 1.0, PANEL_H - HEADER_H - 2.0], COL_BORDER);
-        event.draw.text("CHAPTERS", [ox + 8.0, oy + 27.0], COL_TEXT_DIM, false);
+        event.draw.fill(
+            [ox + sb_w, oy + HEADER_H + 1.0, 1.0, PANEL_H - HEADER_H - 2.0],
+            COL_BORDER,
+        );
 
-        let ordered = book.ordered_chapters();
-        let max_scroll = ordered.len().saturating_sub(SIDEBAR_VISIBLE_CHAPTERS);
-        let scroll = (progress.sidebar_scroll as usize).min(max_scroll);
+        // Collapse / Expand toggle button
+        let t_rect = sidebar_toggle_rect(collapsed);
+        let t_hover = !modal_open && point_in(t_rect, mouse);
+        draw_box(
+            event.draw,
+            [ox + t_rect[0], oy + t_rect[1], t_rect[2], t_rect[3]],
+            if t_hover { COL_CYAN } else { COL_BORDER_BRIGHT },
+            if t_hover { 0xFF22_3347 } else { COL_CARD },
+        );
+        let t_glyph = if collapsed { ">" } else { "<" };
+        let tg_w = event.draw.text_width(t_glyph);
+        event.draw.text(
+            t_glyph,
+            [
+                ox + t_rect[0] + ((t_rect[2] - tg_w) * 0.5).max(1.0),
+                oy + t_rect[1] + ((t_rect[3] - 8.0) * 0.5).max(1.0),
+            ],
+            if t_hover { COL_CYAN } else { COL_TEXT },
+            false,
+        );
 
-        if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
-            let [ux, uy, uw, uh] = SIDEBAR_SCROLL_UP;
-            draw_box(
-                event.draw,
-                [ox + ux, oy + uy, uw, uh],
-                if point_in(SIDEBAR_SCROLL_UP, mouse) { COL_CYAN } else { COL_BORDER_BRIGHT },
-                if scroll > 0 { COL_CARD } else { 0xFF13_171F },
-            );
-            event.draw.text("^", [ox + ux + 5.0, oy + uy + 1.0], if scroll > 0 { COL_TEXT } else { COL_TEXT_DIM }, false);
-
-            let [dx, dy, dw, dh] = SIDEBAR_SCROLL_DN;
-            draw_box(
-                event.draw,
-                [ox + dx, oy + dy, dw, dh],
-                if point_in(SIDEBAR_SCROLL_DN, mouse) { COL_CYAN } else { COL_BORDER_BRIGHT },
-                if scroll < max_scroll { COL_CARD } else { 0xFF13_171F },
-            );
-            event.draw.text("v", [ox + dx + 5.0, oy + dy + 1.0], if scroll < max_scroll { COL_TEXT } else { COL_TEXT_DIM }, false);
-        }
-
-        for (slot, ch) in ordered
-            .iter()
-            .skip(scroll)
-            .take(SIDEBAR_VISIBLE_CHAPTERS)
-            .enumerate()
-        {
-            let rect = sidebar_chapter_rect(slot);
-            let active = view == ch.id;
-            let hovered = point_in(rect, mouse);
-            let bg = if active {
-                0xFF23_2B3A
-            } else if hovered {
-                0xFF1D_2330
+        if !collapsed {
+            let ordered = book.ordered_chapters();
+            let sb_title = if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
+                "TABS"
             } else {
-                COL_SIDEBAR
+                "CHAPTERS"
             };
-            let border = if active { ch.accent_argb } else { COL_BORDER };
-            draw_box(event.draw, [ox + rect[0], oy + rect[1], rect[2], rect[3]], border, bg);
-            event.draw.fill([ox + rect[0] + 1.0, oy + rect[1] + 1.0, 3.0, rect[3] - 2.0], ch.accent_argb);
+            event.draw.text(sb_title, [ox + 7.0, oy + 27.0], COL_TEXT_DIM, false);
 
-            draw_item_icon(event.draw, host, &ch.icon_item, [ox + rect[0] + 6.0, oy + rect[1] + 6.0]);
+            let max_scroll = ordered.len().saturating_sub(SIDEBAR_VISIBLE_CHAPTERS);
+            let scroll = (progress.sidebar_scroll as usize).min(max_scroll);
 
-            let done = progress.chapter_completed_count(&book, ch.id);
-            let total = book.chapter_quests(ch.id).len() as u32;
-            let ready = progress.chapter_ready_count(&book, ch.id);
-            event.draw.text(
-                &ch.short_tab,
-                [ox + rect[0] + 24.0, oy + rect[1] + 5.0],
-                if active { COL_TEXT } else { COL_TEXT_MUTED },
-                active,
-            );
-            let prog_txt = format!("{done}/{total}");
-            event.draw.text(&prog_txt, [ox + rect[0] + 24.0, oy + rect[1] + 16.0], COL_TEXT_DIM, false);
+            if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
+                let [ux, uy, uw, uh] = SIDEBAR_SCROLL_UP;
+                draw_box(
+                    event.draw,
+                    [ox + ux, oy + uy, uw, uh],
+                    if !modal_open && point_in(SIDEBAR_SCROLL_UP, mouse) {
+                        COL_CYAN
+                    } else {
+                        COL_BORDER_BRIGHT
+                    },
+                    if scroll > 0 { COL_CARD } else { 0xFF13_171F },
+                );
+                event.draw.text(
+                    "^",
+                    [ox + ux + 4.0, oy + uy + 1.0],
+                    if scroll > 0 { COL_TEXT } else { COL_TEXT_DIM },
+                    false,
+                );
 
-            let px = ox + rect[0] + 49.0;
-            let py = oy + rect[1] + 19.0;
-            let pw = 36.0;
-            event.draw.fill([px, py, pw, 3.0], 0xFF10_141C);
-            let fw = ((done as f32 / total.max(1) as f32) * pw).clamp(0.0, pw);
-            if fw > 0.0 {
-                event.draw.fill([px, py, fw, 3.0], ch.accent_argb);
+                let [dx, dy, dw, dh] = SIDEBAR_SCROLL_DN;
+                draw_box(
+                    event.draw,
+                    [ox + dx, oy + dy, dw, dh],
+                    if !modal_open && point_in(SIDEBAR_SCROLL_DN, mouse) {
+                        COL_CYAN
+                    } else {
+                        COL_BORDER_BRIGHT
+                    },
+                    if scroll < max_scroll { COL_CARD } else { 0xFF13_171F },
+                );
+                event.draw.text(
+                    "v",
+                    [ox + dx + 4.0, oy + dy + 1.0],
+                    if scroll < max_scroll { COL_TEXT } else { COL_TEXT_DIM },
+                    false,
+                );
             }
 
-            if ready > 0 {
-                event.draw.fill([ox + rect[0] + rect[2] - 11.0, oy + rect[1] + 3.0, 8.0, 9.0], COL_GOLD);
-                event.draw.text("!", [ox + rect[0] + rect[2] - 8.0, oy + rect[1] + 3.0], 0xFF14_1820, true);
+            for (slot, ch) in ordered
+                .iter()
+                .skip(scroll)
+                .take(SIDEBAR_VISIBLE_CHAPTERS)
+                .enumerate()
+            {
+                let rect = sidebar_chapter_rect(slot);
+                let active = view == ch.id;
+                let hovered = !modal_open && point_in(rect, mouse);
+                let bg = if active {
+                    0xFF23_2B3A
+                } else if hovered {
+                    0xFF1D_2330
+                } else {
+                    COL_SIDEBAR
+                };
+                let border = if active { ch.accent_argb } else { COL_BORDER };
+                draw_box(event.draw, [ox + rect[0], oy + rect[1], rect[2], rect[3]], border, bg);
+                event.draw.fill(
+                    [ox + rect[0] + 1.0, oy + rect[1] + 1.0, 3.0, rect[3] - 2.0],
+                    ch.accent_argb,
+                );
+
+                draw_item_icon(
+                    event.draw,
+                    host,
+                    &ch.icon_item,
+                    [ox + rect[0] + 6.0, oy + rect[1] + 6.0],
+                );
+
+                let done = progress.chapter_completed_count(&book, ch.id);
+                let total = book.chapter_quests(ch.id).len() as u32;
+                let ready = progress.chapter_ready_count(&book, ch.id);
+                event.draw.text(
+                    &ch.short_tab,
+                    [ox + rect[0] + 24.0, oy + rect[1] + 5.0],
+                    if active { COL_TEXT } else { COL_TEXT_MUTED },
+                    active,
+                );
+                let prog_txt = format!("{done}/{total}");
+                event.draw.text(
+                    &prog_txt,
+                    [ox + rect[0] + 24.0, oy + rect[1] + 16.0],
+                    COL_TEXT_DIM,
+                    false,
+                );
+
+                let px = ox + rect[0] + 49.0;
+                let py = oy + rect[1] + 19.0;
+                let pw = 36.0;
+                event.draw.fill([px, py, pw, 3.0], 0xFF10_141C);
+                let fw = ((done as f32 / total.max(1) as f32) * pw).clamp(0.0, pw);
+                if fw > 0.0 {
+                    event.draw.fill([px, py, fw, 3.0], ch.accent_argb);
+                }
+
+                if ready > 0 {
+                    event.draw.fill(
+                        [ox + rect[0] + rect[2] - 11.0, oy + rect[1] + 3.0, 8.0, 9.0],
+                        COL_GOLD,
+                    );
+                    event.draw.text(
+                        "!",
+                        [ox + rect[0] + rect[2] - 8.0, oy + rect[1] + 3.0],
+                        0xFF14_1820,
+                        true,
+                    );
+                }
             }
+
+            if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
+                let ind = format!(
+                    "{}-{}/{}",
+                    scroll + 1,
+                    (scroll + SIDEBAR_VISIBLE_CHAPTERS).min(ordered.len()),
+                    ordered.len()
+                );
+                event.draw.text(&ind, [ox + 32.0, oy + 163.0], COL_TEXT_DIM, false);
+            }
+
+            event
+                .draw
+                .fill([ox + 8.0, oy + 172.0, sb_w - 16.0, 1.0], COL_BORDER);
+        } else {
+            // Subtle vertical divider and ready indicator dot on collapsed rail
+            if ready_total > 0 {
+                event.draw.fill([ox + 7.0, oy + 52.0, 8.0, 9.0], COL_GOLD);
+                event.draw.text("!", [ox + 10.0, oy + 52.0], 0xFF14_1820, true);
+            }
+            event
+                .draw
+                .fill([ox + 4.0, oy + 172.0, sb_w - 8.0, 1.0], COL_BORDER);
         }
 
-        // Scroll page indicator
-        if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
-            let ind = format!("{}-{}/{}", scroll + 1, (scroll + SIDEBAR_VISIBLE_CHAPTERS).min(ordered.len()), ordered.len());
-            event.draw.text(&ind, [ox + 32.0, oy + 163.0], COL_TEXT_DIM, false);
-        }
-
-        event.draw.fill([ox + 8.0, oy + 172.0, SIDEBAR_W - 16.0, 1.0], COL_BORDER);
-
-        // Prestige button
-        let pr = sidebar_perks_rect();
+        // Prestige button (full or icon-only when collapsed)
+        let pr = sidebar_perks_rect(collapsed);
         let pr_active = view == VIEW_PERKS;
         draw_box(
             event.draw,
             [ox + pr[0], oy + pr[1], pr[2], pr[3]],
-            if pr_active { COL_GOLD } else if point_in(pr, mouse) { COL_BORDER_BRIGHT } else { COL_BORDER },
+            if pr_active {
+                COL_GOLD
+            } else if !modal_open && point_in(pr, mouse) {
+                COL_BORDER_BRIGHT
+            } else {
+                COL_BORDER
+            },
             if pr_active { 0xFF33_2813 } else { COL_CARD },
         );
-        draw_item_icon(event.draw, host, "minecraft:nether_star", [ox + pr[0] + 5.0, oy + pr[1] + 3.0]);
-        event.draw.text("Prestige", [ox + pr[0] + 24.0, oy + pr[1] + 7.0], if pr_active { COL_GOLD } else { COL_TEXT }, pr_active);
+        if collapsed {
+            draw_item_icon(
+                event.draw,
+                host,
+                "minecraft:nether_star",
+                [ox + pr[0] + 1.0, oy + pr[1] + 3.0],
+            );
+        } else {
+            draw_item_icon(
+                event.draw,
+                host,
+                "minecraft:nether_star",
+                [ox + pr[0] + 5.0, oy + pr[1] + 3.0],
+            );
+            event.draw.text(
+                "Prestige",
+                [ox + pr[0] + 24.0, oy + pr[1] + 7.0],
+                if pr_active { COL_GOLD } else { COL_TEXT },
+                pr_active,
+            );
+        }
 
-        // Teams button
-        let tr = sidebar_teams_rect();
+        // Teams button (full or icon-only when collapsed)
+        let tr = sidebar_teams_rect(collapsed);
         let tr_active = view == VIEW_TEAMS;
         draw_box(
             event.draw,
             [ox + tr[0], oy + tr[1], tr[2], tr[3]],
-            if tr_active { COL_CYAN } else if point_in(tr, mouse) { COL_BORDER_BRIGHT } else { COL_BORDER },
+            if tr_active {
+                COL_CYAN
+            } else if !modal_open && point_in(tr, mouse) {
+                COL_BORDER_BRIGHT
+            } else {
+                COL_BORDER
+            },
             if tr_active { 0xFF16_2C3A } else { COL_CARD },
         );
-        draw_item_icon(event.draw, host, "minecraft:white_banner", [ox + tr[0] + 5.0, oy + tr[1] + 3.0]);
-        event.draw.text("Teams", [ox + tr[0] + 24.0, oy + tr[1] + 7.0], if tr_active { COL_CYAN } else { COL_TEXT }, tr_active);
-        if !snap.pending_invites.is_empty() {
-            event.draw.fill([ox + tr[0] + tr[2] - 11.0, oy + tr[1] + 6.0, 8.0, 9.0], COL_CYAN);
-            event.draw.text("!", [ox + tr[0] + tr[2] - 8.0, oy + tr[1] + 6.0], 0xFF14_1820, true);
+        if collapsed {
+            draw_item_icon(
+                event.draw,
+                host,
+                "minecraft:white_banner",
+                [ox + tr[0] + 1.0, oy + tr[1] + 3.0],
+            );
+        } else {
+            draw_item_icon(
+                event.draw,
+                host,
+                "minecraft:white_banner",
+                [ox + tr[0] + 5.0, oy + tr[1] + 3.0],
+            );
+            event.draw.text(
+                "Teams",
+                [ox + tr[0] + 24.0, oy + tr[1] + 7.0],
+                if tr_active { COL_CYAN } else { COL_TEXT },
+                tr_active,
+            );
+            if !snap.pending_invites.is_empty() {
+                event
+                    .draw
+                    .fill([ox + tr[0] + tr[2] - 11.0, oy + tr[1] + 6.0, 8.0, 9.0], COL_CYAN);
+                event.draw.text(
+                    "!",
+                    [ox + tr[0] + tr[2] - 8.0, oy + tr[1] + 6.0],
+                    0xFF14_1820,
+                    true,
+                );
+            }
         }
 
         // Main view
         if view == VIEW_PERKS {
-            draw_perks_view(event.draw, host, ox, oy, &snap, mouse);
+            draw_perks_view(event.draw, host, ox, oy, &snap, mouse, collapsed);
         } else if view == VIEW_TEAMS {
-            draw_teams_view(event.draw, ox, oy, &book, &snap, mouse);
+            draw_teams_view(event.draw, ox, oy, &book, &snap, mouse, collapsed);
         } else {
-            draw_quest_graph_view(event.draw, host, [ox, oy], view, &book, &snap, mouse);
+            draw_quest_graph_view(
+                event.draw,
+                host,
+                [ox, oy],
+                view,
+                &book,
+                &snap,
+                mouse,
+                (eff_pan_x, eff_pan_y),
+            );
         }
 
         let footer = match view {
             VIEW_PERKS => "Toggle perks persist across deaths & logins. Use < > for page 1/2.",
             VIEW_TEAMS => "Use /qteam (or /pbteam) to create, invite, join, or inspect teams.",
-            _ => "Use < ^ o v > to pan large chapters. Amber '!' = ready to claim.",
+            _ => "Drag or scroll canvas to pan. Amber '!' = ready to claim.",
         };
-        event.draw.text(footer, [ox + 110.0, oy + PANEL_H - 12.0], COL_TEXT_DIM, false);
+        event
+            .draw
+            .text(footer, [ox + sb_w + 6.0, oy + PANEL_H - 12.0], COL_TEXT_DIM, false);
+
+        // Claim All rewards summary modal overlay
+        if let Some(summary) = &snap.claim_summary {
+            draw_claim_modal(event.draw, host, [ox, oy], summary, mouse);
+        }
     }
 
     fn menu_screen_click(
@@ -810,7 +1182,8 @@ impl MenuPart for ProgressionMenu {
             .screen_extra_data()
             .and_then(|b| GuiSnapshot::decode(&b))
             .unwrap_or_default();
-        hit_test(&snap, &book, event.at)
+        let pan = current_effective_pan(snap.progress.pan_x, snap.progress.pan_y);
+        hit_test(&snap, &book, event.at, Some(pan))
     }
 
     fn menu_screen_tooltip(&self, host: &dyn ClientHost, event: &mut MenuScreenTooltipEvent<'_>) {
@@ -820,15 +1193,59 @@ impl MenuPart for ProgressionMenu {
             .and_then(|b| GuiSnapshot::decode(&b))
             .unwrap_or_default();
         let view = snap.progress.current_view;
+        let collapsed = snap.progress.sidebar_collapsed;
 
+        if let Some(summary) = &snap.claim_summary {
+            for (slot, (item_id, qty)) in summary.items.iter().take(MODAL_MAX_ITEMS).enumerate() {
+                if point_in(modal_item_rect(slot), event.at) {
+                    event.lines.push(pretty_item_name(item_id));
+                    event.lines.push(item_id.clone());
+                    event.lines.push(format!("Received: x{qty}"));
+                    return;
+                }
+            }
+            return;
+        }
+
+        if point_in(CLAIM_ALL_RECT, event.at) {
+            let ready = snap.progress.ready_count();
+            if ready > 0 {
+                event
+                    .lines
+                    .push(format!("Claim all {ready} ready quest(s) across all chapters"));
+            } else {
+                event
+                    .lines
+                    .push("No completed unclaimed quests right now".to_owned());
+            }
+            return;
+        }
         if point_in(REFRESH_RECT, event.at) {
-            event.lines.push("Scan inventory for completed quests".to_owned());
+            event
+                .lines
+                .push("Scan inventory for completed quests".to_owned());
+            return;
+        }
+        if point_in(sidebar_toggle_rect(collapsed), event.at) {
+            event.lines.push(if collapsed {
+                "Expand chapter sidebar".to_owned()
+            } else {
+                "Collapse chapter sidebar".to_owned()
+            });
+            return;
+        }
+        if collapsed && point_in(sidebar_perks_rect(true), event.at) {
+            event.lines.push("Prestige Perks".to_owned());
+            return;
+        }
+        if collapsed && point_in(sidebar_teams_rect(true), event.at) {
+            event.lines.push("Teams".to_owned());
             return;
         }
         if view == VIEW_PERKS {
             let start = (snap.progress.perks_page as usize) * PERKS_PER_PAGE;
             for (slot, perk) in PERKS.iter().skip(start).take(PERKS_PER_PAGE).enumerate() {
-                if point_in(perk_rect(slot), event.at) {
+                if point_in(perk_rect(slot, collapsed), event.at) {
                     event.lines.push(perk.name.to_owned());
                     event.lines.push(perk.summary.to_owned());
                     event.lines.push(format!("Cost: {} PP", perk.cost));
@@ -857,15 +1274,21 @@ impl MenuPart for ProgressionMenu {
                     }
                 }
             }
-            for quest in book.chapter_quests(view) {
-                let rect = node_rect(quest, snap.progress.pan_x, snap.progress.pan_y);
-                if is_node_visible(rect) && point_in(rect, event.at) {
-                    let status = snap.progress.quest_status(&book, quest.id);
-                    let tag = draw_status_badge(status).2;
-                    event.lines.push(format!("{} [{}]", quest.title, tag));
-                    event.lines.push(format!("Task: {}", quest.task_label));
-                    event.lines.push(format!("Reward: {} (+{} PP)", quest.reward_hint, quest.prestige_points));
-                    return;
+            let (pan_x, pan_y) = current_effective_pan(snap.progress.pan_x, snap.progress.pan_y);
+            if is_point_in_canvas(event.at, collapsed) {
+                for quest in book.chapter_quests(view) {
+                    let rect = node_rect(quest, pan_x, pan_y, collapsed);
+                    if is_node_visible(rect, collapsed) && point_in(rect, event.at) {
+                        let status = snap.progress.quest_status(&book, quest.id);
+                        let tag = draw_status_badge(status).2;
+                        event.lines.push(format!("{} [{}]", quest.title, tag));
+                        event.lines.push(format!("Task: {}", quest.task_label));
+                        event.lines.push(format!(
+                            "Reward: {} (+{} PP)",
+                            quest.reward_hint, quest.prestige_points
+                        ));
+                        return;
+                    }
                 }
             }
         }
@@ -886,45 +1309,55 @@ impl MenuPart for ProgressionMenu {
         if id == BTN_REFRESH {
             let (_, _, newly) = scan_player_progress(host, player, &book);
             if newly == 0 {
-                let _ = player.tell(host, Text::literal("[Quests] Inventory scanned — no new quests yet."));
+                let _ = player.tell(
+                    host,
+                    Text::literal("[Quests] Inventory scanned — no new quests yet."),
+                );
             }
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
+        } else if id == BTN_CLAIM_ALL {
+            handle_claim_all(host, player, &book);
+        } else if id == BTN_CLOSE_MODAL {
+            open_book_menu(host, player, &book, Some(progress), None);
+        } else if id == BTN_TOGGLE_SIDEBAR {
+            progress.sidebar_collapsed = !progress.sidebar_collapsed;
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_VIEW_PERKS {
             progress.current_view = VIEW_PERKS;
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_VIEW_TEAMS {
             progress.current_view = VIEW_TEAMS;
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_SIDEBAR_UP {
             progress.sidebar_scroll = progress.sidebar_scroll.saturating_sub(1);
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_SIDEBAR_DOWN {
             let max_scroll = book.chapters.len().saturating_sub(SIDEBAR_VISIBLE_CHAPTERS) as u16;
             progress.sidebar_scroll = (progress.sidebar_scroll + 1).min(max_scroll);
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PAN_LEFT {
-            progress.pan_x = (progress.pan_x + PAN_STEP).clamp(-900, 300);
-            open_book_menu(host, player, &book, Some(progress));
+            progress.pan_x = (progress.pan_x + PAN_STEP).clamp(PAN_MIN, PAN_MAX);
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PAN_RIGHT {
-            progress.pan_x = (progress.pan_x - PAN_STEP).clamp(-900, 300);
-            open_book_menu(host, player, &book, Some(progress));
+            progress.pan_x = (progress.pan_x - PAN_STEP).clamp(PAN_MIN, PAN_MAX);
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PAN_UP {
-            progress.pan_y = (progress.pan_y + PAN_STEP).clamp(-900, 300);
-            open_book_menu(host, player, &book, Some(progress));
+            progress.pan_y = (progress.pan_y + PAN_STEP).clamp(PAN_MIN, PAN_MAX);
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PAN_DOWN {
-            progress.pan_y = (progress.pan_y - PAN_STEP).clamp(-900, 300);
-            open_book_menu(host, player, &book, Some(progress));
+            progress.pan_y = (progress.pan_y - PAN_STEP).clamp(PAN_MIN, PAN_MAX);
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PAN_RESET {
             progress.pan_x = 0;
             progress.pan_y = 0;
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PERKS_PAGE_PREV {
             progress.perks_page = progress.perks_page.saturating_sub(1);
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if id == BTN_PERKS_PAGE_NEXT {
             let max_page = ((PERKS.len().saturating_sub(1)) / PERKS_PER_PAGE) as u8;
             progress.perks_page = (progress.perks_page + 1).min(max_page);
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if (BTN_CHAPTER_BASE..BTN_CHAPTER_BASE + 64).contains(&id) {
             let ch_id = (id - BTN_CHAPTER_BASE) as u16;
             progress.current_view = ch_id;
@@ -933,14 +1366,14 @@ impl MenuPart for ProgressionMenu {
             progress.selected_quest = book
                 .first_quest_in_chapter(ch_id)
                 .unwrap_or(NO_QUEST_SELECTED);
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if (BTN_SELECT_QUEST_BASE..BTN_SELECT_QUEST_BASE + 512).contains(&id) {
             let qid = (id - BTN_SELECT_QUEST_BASE) as u16;
             if let Some(q) = book.quest_by_id(qid) {
                 progress.current_view = q.chapter;
                 progress.selected_quest = qid;
             }
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if (BTN_CLAIM_QUEST_BASE..BTN_CLAIM_QUEST_BASE + 512).contains(&id) {
             handle_claim(host, player, &book, (id - BTN_CLAIM_QUEST_BASE) as u16);
         } else if (BTN_PERK_BASE..BTN_PERK_BASE + PERKS.len() as i32).contains(&id) {
@@ -948,7 +1381,7 @@ impl MenuPart for ProgressionMenu {
         } else if id == BTN_TEAM_LEAVE {
             handle_team_leave(host, player);
             progress.current_view = VIEW_TEAMS;
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         } else if (BTN_TEAM_JOIN_INVITE_BASE..BTN_TEAM_JOIN_INVITE_BASE + 10).contains(&id) {
             let idx = (id - BTN_TEAM_JOIN_INVITE_BASE) as usize;
             let store = load_teams(host);
@@ -957,11 +1390,12 @@ impl MenuPart for ProgressionMenu {
                 handle_team_join(host, player, team_name);
             }
             progress.current_view = VIEW_TEAMS;
-            open_book_menu(host, player, &book, Some(progress));
+            open_book_menu(host, player, &book, Some(progress), None);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_quest_graph_view(
     draw: &mut dyn DrawContext,
     host: &dyn ClientHost,
@@ -970,18 +1404,20 @@ fn draw_quest_graph_view(
     book: &QuestBook,
     snap: &GuiSnapshot,
     mouse: [f32; 2],
+    pan: (f32, f32),
 ) {
     let [ox, oy] = origin;
     let progress = &snap.progress;
-    let pan_x = progress.pan_x;
-    let pan_y = progress.pan_y;
+    let collapsed = progress.sidebar_collapsed;
+    let (pan_x, pan_y) = pan;
+    let [cx, cy, cw, ch_h] = canvas_rect(collapsed);
 
     // Canvas backdrop with dotted grid
-    draw_box(draw, [ox + CANVAS_X, oy + CANVAS_Y, CANVAS_W, CANVAS_H], COL_BORDER, COL_CANVAS);
-    let mut gy = CANVAS_Y + 20.0;
-    while gy < CANVAS_Y + CANVAS_H - 6.0 {
-        let mut gx = CANVAS_X + 10.0;
-        while gx < CANVAS_X + CANVAS_W - 6.0 {
+    draw_box(draw, [ox + cx, oy + cy, cw, ch_h], COL_BORDER, COL_CANVAS);
+    let mut gy = cy + 20.0;
+    while gy < cy + ch_h - 6.0 {
+        let mut gx = cx + 10.0;
+        while gx < cx + cw - 6.0 {
             draw.fill([ox + gx, oy + gy, 1.0, 1.0], COL_CANVAS_DOT);
             gx += 14.0;
         }
@@ -989,22 +1425,16 @@ fn draw_quest_graph_view(
     }
 
     // Canvas title bar strip
-    draw.fill([ox + CANVAS_X + 1.0, oy + CANVAS_Y + 1.0, CANVAS_W - 2.0, 16.0], 0xFF14_1820);
+    draw.fill([ox + cx + 1.0, oy + cy + 1.0, cw - 2.0, 16.0], 0xFF14_1820);
     if let Some(ch) = book.chapter_by_id(chapter_id) {
-        let label: String = ch.title.chars().take(19).collect();
-        draw.text(&label, [ox + CANVAS_X + 5.0, oy + CANVAS_Y + 5.0], ch.accent_argb, false);
+        let max_chars = if collapsed { 30 } else { 19 };
+        let label: String = ch.title.chars().take(max_chars).collect();
+        draw.text(&label, [ox + cx + 5.0, oy + cy + 5.0], ch.accent_argb, false);
     }
 
-    // Pan buttons
-    let pan_btns = [
-        (PAN_LEFT_RECT, "<"),
-        (PAN_UP_RECT, "^"),
-        (PAN_RESET_RECT, "o"),
-        (PAN_DOWN_RECT, "v"),
-        (PAN_RIGHT_RECT, ">"),
-    ];
-    for (rect, glyph) in pan_btns {
-        let hover = point_in(rect, mouse);
+    // Pan buttons (fallback alongside mouse drag & wheel)
+    for (rect, _, glyph) in pan_button_rects(collapsed) {
+        let hover = snap.claim_summary.is_none() && point_in(rect, mouse);
         draw_box(
             draw,
             [ox + rect[0], oy + rect[1], rect[2], rect[3]],
@@ -1014,10 +1444,14 @@ fn draw_quest_graph_view(
         draw.text(glyph, [ox + rect[0] + 3.0, oy + rect[1] + 2.0], COL_TEXT, false);
     }
 
+    // Clip dependency connectors & nodes cleanly to the canvas viewport.
+    let [vx, vy, vw, vh] = canvas_viewport_rect(collapsed);
+    let clipped = draw.push_clip([ox + vx, oy + vy, vw, vh]).is_ok();
+
     // Pass 1: Clipped dependency connector lines
     let quests = book.chapter_quests(chapter_id);
     for quest in &quests {
-        let child_c = node_center(quest, pan_x, pan_y);
+        let child_c = node_center(quest, pan_x, pan_y, collapsed);
         for &dep_id in &quest.deps {
             let Some(parent) = book.quest_by_id(dep_id) else {
                 continue;
@@ -1025,8 +1459,8 @@ fn draw_quest_graph_view(
             if parent.chapter != chapter_id {
                 continue;
             }
-            let parent_c = node_center(parent, pan_x, pan_y);
-            let Some((ca, cb)) = clip_segment_to_canvas(parent_c, child_c) else {
+            let parent_c = node_center(parent, pan_x, pan_y, collapsed);
+            let Some((ca, cb)) = clip_segment_to_canvas(parent_c, child_c, collapsed) else {
                 continue;
             };
             let line_col = match progress.quest_status(book, parent.id) {
@@ -1035,24 +1469,29 @@ fn draw_quest_graph_view(
                 QuestStatus::Available => 0xFF3E_5273,
                 QuestStatus::Locked => 0xFF28_2F3D,
             };
-            draw_line(draw, [ox + ca[0], oy + ca[1]], [ox + cb[0], oy + cb[1]], 2.2, line_col);
+            draw_line(
+                draw,
+                [ox + ca[0], oy + ca[1]],
+                [ox + cb[0], oy + cb[1]],
+                2.2,
+                line_col,
+            );
         }
     }
 
     // Pass 2: Visible quest nodes
     for quest in &quests {
-        let rect = node_rect(quest, pan_x, pan_y);
-        if !is_node_visible(rect) {
+        let rect = node_rect(quest, pan_x, pan_y, collapsed);
+        if !is_node_visible(rect, collapsed) {
             continue;
         }
-        let center = node_center(quest, pan_x, pan_y);
-        if !is_point_in_canvas(center) {
-            continue;
-        }
+        let center = node_center(quest, pan_x, pan_y, collapsed);
         let status = progress.quest_status(book, quest.id);
         let (border, fill, _, _) = draw_status_badge(status);
         let selected = progress.selected_quest == quest.id;
-        let hovered = point_in(rect, mouse);
+        let hovered = snap.claim_summary.is_none()
+            && is_point_in_canvas(mouse, collapsed)
+            && point_in(rect, mouse);
 
         if selected {
             draw_box(
@@ -1072,37 +1511,86 @@ fn draw_quest_graph_view(
 
         match quest.shape {
             NodeShape::Diamond => {
-                draw_diamond(draw, [ox + center[0], oy + center[1]], NODE_SIZE * 0.56, border, fill);
+                draw_diamond(
+                    draw,
+                    [ox + center[0], oy + center[1]],
+                    NODE_SIZE * 0.56,
+                    border,
+                    fill,
+                );
             }
             NodeShape::Circle => {
-                draw_box(draw, [ox + rect[0] + 1.0, oy + rect[1], rect[2] - 2.0, rect[3]], border, fill);
-                draw_box(draw, [ox + rect[0], oy + rect[1] + 1.0, rect[2], rect[3] - 2.0], border, fill);
-                draw.fill([ox + rect[0] + 2.0, oy + rect[1] + 2.0, rect[2] - 4.0, rect[3] - 4.0], fill);
+                draw_box(
+                    draw,
+                    [ox + rect[0] + 1.0, oy + rect[1], rect[2] - 2.0, rect[3]],
+                    border,
+                    fill,
+                );
+                draw_box(
+                    draw,
+                    [ox + rect[0], oy + rect[1] + 1.0, rect[2], rect[3] - 2.0],
+                    border,
+                    fill,
+                );
+                draw.fill(
+                    [ox + rect[0] + 2.0, oy + rect[1] + 2.0, rect[2] - 4.0, rect[3] - 4.0],
+                    fill,
+                );
             }
             NodeShape::Square => {
                 draw_box(draw, [ox + rect[0], oy + rect[1], rect[2], rect[3]], border, fill);
             }
         }
 
-        draw_item_icon(draw, host, &quest.icon_item, [ox + rect[0] + 4.0, oy + rect[1] + 4.0]);
+        draw_item_icon(
+            draw,
+            host,
+            &quest.icon_item,
+            [ox + rect[0] + 4.0, oy + rect[1] + 4.0],
+        );
 
         match status {
             QuestStatus::ReadyToClaim => {
-                draw.fill([ox + rect[0] + rect[2] - 7.0, oy + rect[1] - 2.0, 9.0, 9.0], COL_GOLD);
-                draw.text("!", [ox + rect[0] + rect[2] - 4.0, oy + rect[1] - 2.0], 0xFF14_1820, true);
+                draw.fill(
+                    [ox + rect[0] + rect[2] - 7.0, oy + rect[1] - 2.0, 9.0, 9.0],
+                    COL_GOLD,
+                );
+                draw.text(
+                    "!",
+                    [ox + rect[0] + rect[2] - 4.0, oy + rect[1] - 2.0],
+                    0xFF14_1820,
+                    true,
+                );
             }
             QuestStatus::Completed => {
-                draw.fill([ox + rect[0] + rect[2] - 7.0, oy + rect[1] - 2.0, 9.0, 9.0], COL_EMERALD);
-                draw.text("+", [ox + rect[0] + rect[2] - 5.0, oy + rect[1] - 2.0], 0xFF0E_1F18, true);
+                draw.fill(
+                    [ox + rect[0] + rect[2] - 7.0, oy + rect[1] - 2.0, 9.0, 9.0],
+                    COL_EMERALD,
+                );
+                draw.text(
+                    "+",
+                    [ox + rect[0] + rect[2] - 5.0, oy + rect[1] - 2.0],
+                    0xFF0E_1F18,
+                    true,
+                );
             }
             _ => {}
         }
     }
 
+    if clipped {
+        let _ = draw.pop_clip();
+    }
+
     // Right Quest Detail Inspector
     draw_box(draw, [ox + INSP_X, oy + INSP_Y, INSP_W, INSP_H], COL_BORDER, COL_INSPECTOR);
     let Some(spec) = book.quest_by_id(progress.selected_quest) else {
-        draw.text("Select a quest", [ox + INSP_X + 20.0, oy + INSP_Y + 88.0], COL_TEXT_DIM, false);
+        draw.text(
+            "Select a quest",
+            [ox + INSP_X + 20.0, oy + INSP_Y + 88.0],
+            COL_TEXT_DIM,
+            false,
+        );
         return;
     };
 
@@ -1114,7 +1602,12 @@ fn draw_quest_graph_view(
     if let Some(l0) = title_lines.first() {
         draw.text(l0, [ox + INSP_X + 26.0, oy + INSP_Y + 6.0], COL_TEXT, true);
     }
-    draw_box(draw, [ox + INSP_X + 26.0, oy + INSP_Y + 18.0, 56.0, 10.0], badge_border, badge_fill);
+    draw_box(
+        draw,
+        [ox + INSP_X + 26.0, oy + INSP_Y + 18.0, 56.0, 10.0],
+        badge_border,
+        badge_fill,
+    );
     draw.text(badge_text, [ox + INSP_X + 30.0, oy + INSP_Y + 19.0], badge_col, false);
 
     draw.fill([ox + INSP_X + 6.0, oy + INSP_Y + 32.0, INSP_W - 12.0, 1.0], COL_BORDER);
@@ -1148,12 +1641,15 @@ fn draw_quest_graph_view(
         draw_box(draw, [ox + INSP_X + 7.0, y + 1.0, pbar_w, 7.0], COL_BORDER, 0xFF10_141C);
         let pfill_w = ((pct as f32 / 100.0) * (pbar_w - 2.0)).clamp(0.0, pbar_w - 2.0);
         if pfill_w > 0.0 {
-            draw.fill([ox + INSP_X + 8.0, y + 2.0, pfill_w, 5.0], if pct >= 100 { COL_EMERALD } else { COL_BLUE });
+            draw.fill(
+                [ox + INSP_X + 8.0, y + 2.0, pfill_w, 5.0],
+                if pct >= 100 { COL_EMERALD } else { COL_BLUE },
+            );
         }
     } else {
         for (slot, (item_id, count, _)) in chips.iter().enumerate() {
             let r = task_chip_rect(slot);
-            let hovered = point_in(r, mouse);
+            let hovered = snap.claim_summary.is_none() && point_in(r, mouse);
             draw_box(
                 draw,
                 [ox + r[0], oy + r[1], r[2], r[3]],
@@ -1162,7 +1658,11 @@ fn draw_quest_graph_view(
             );
             draw_item_icon(draw, host, item_id, [ox + r[0] + 2.0, oy + r[1] + 2.0]);
             if *count > 1 {
-                let lbl = if *count > 99 { "99+".to_owned() } else { format!("{count}") };
+                let lbl = if *count > 99 {
+                    "99+".to_owned()
+                } else {
+                    format!("{count}")
+                };
                 let tx = ox + r[0] + r[2] - (lbl.len() as f32 * 5.0) - 1.0;
                 draw.text(&lbl, [tx, oy + r[1] + 11.0], 0xFFFF_FFFF, true);
             }
@@ -1172,32 +1672,43 @@ fn draw_quest_graph_view(
         draw_box(draw, [ox + INSP_X + 7.0, py, pbar_w, 6.0], COL_BORDER, 0xFF10_141C);
         let pfill_w = ((pct as f32 / 100.0) * (pbar_w - 2.0)).clamp(0.0, pbar_w - 2.0);
         if pfill_w > 0.0 {
-            draw.fill([ox + INSP_X + 8.0, py + 1.0, pfill_w, 4.0], if pct >= 100 { COL_EMERALD } else { COL_BLUE });
+            draw.fill(
+                [ox + INSP_X + 8.0, py + 1.0, pfill_w, 4.0],
+                if pct >= 100 { COL_EMERALD } else { COL_BLUE },
+            );
         }
     }
 
-    y = oy + INSP_Y + 124.0;
+    y = oy + INSP_Y + 123.0;
     draw.text("REWARDS", [ox + INSP_X + 7.0, y], COL_TEXT_DIM, false);
-    y += 10.0;
+    y += 9.5;
     for line in wrap_text(&spec.reward_hint, 21).into_iter().take(2) {
         draw.text(&line, [ox + INSP_X + 7.0, y], COL_TEXT_MUTED, false);
         y += 9.0;
     }
-    draw.text(&format!("+{} Prestige Points", spec.prestige_points), [ox + INSP_X + 7.0, y], COL_GOLD, false);
-
-    let dep_text = if spec.deps.is_empty() {
-        "Deps: None".to_owned()
-    } else if progress.deps_met(book, spec.id) {
-        "Deps: Complete".to_owned()
-    } else {
-        format!("Deps: Locked ({})", spec.deps.len())
-    };
+    let pp_y = y.min(oy + INSP_Y + 148.5);
     draw.text(
-        &dep_text,
-        [ox + INSP_X + 7.0, oy + INSP_Y + 157.0],
-        if progress.deps_met(book, spec.id) { COL_EMERALD } else { COL_RED },
+        &format!("+{} Prestige Points", spec.prestige_points),
+        [ox + INSP_X + 7.0, pp_y],
+        COL_GOLD,
         false,
     );
+
+    // Only render dependency status when this quest actually has dependencies.
+    if !spec.deps.is_empty() {
+        let deps_met = progress.deps_met(book, spec.id);
+        let dep_text = if deps_met {
+            "Deps: Complete".to_owned()
+        } else {
+            format!("Deps: Locked ({})", spec.deps.len())
+        };
+        draw.text(
+            &dep_text,
+            [ox + INSP_X + 7.0, oy + INSP_Y + 158.0],
+            if deps_met { COL_EMERALD } else { COL_RED },
+            false,
+        );
+    }
 
     let [bx, by, bw, bh] = CLAIM_BTN_RECT;
     let (btn_border, btn_bg, btn_label, btn_fg) = match status {
@@ -1206,14 +1717,130 @@ fn draw_quest_graph_view(
         QuestStatus::Available => (COL_BORDER_BRIGHT, COL_CARD, "In Progress", COL_TEXT_MUTED),
         QuestStatus::Locked => (COL_BORDER, 0xFF15_1922, "Locked", COL_TEXT_DIM),
     };
-    let hovered = point_in(CLAIM_BTN_RECT, mouse) && status == QuestStatus::ReadyToClaim;
+    let hovered =
+        snap.claim_summary.is_none() && point_in(CLAIM_BTN_RECT, mouse) && status == QuestStatus::ReadyToClaim;
     draw_box(
         draw,
         [ox + bx, oy + by, bw, bh],
         if hovered { 0xFFFF_F3B0 } else { btn_border },
         if hovered { 0xFFB0_7D10 } else { btn_bg },
     );
-    draw.text(btn_label, [ox + bx + 19.0, oy + by + 5.0], btn_fg, status == QuestStatus::ReadyToClaim);
+    let bl_w = draw.text_width(btn_label);
+    draw.text(
+        btn_label,
+        [ox + bx + ((bw - bl_w) * 0.5).max(2.0), oy + by + 5.0],
+        btn_fg,
+        status == QuestStatus::ReadyToClaim,
+    );
+}
+
+fn draw_claim_modal(
+    draw: &mut dyn DrawContext,
+    host: &dyn ClientHost,
+    origin: [f32; 2],
+    summary: &ClaimSummary,
+    mouse: [f32; 2],
+) {
+    let [ox, oy] = origin;
+    // Translucent dark backdrop covering the entire panel.
+    draw.fill([ox + 1.0, oy + 1.0, PANEL_W - 2.0, PANEL_H - 2.0], 0xC009_0C12);
+
+    let [mx, my, mw, mh] = CLAIM_MODAL_RECT;
+    draw_box(
+        draw,
+        [ox + mx - 1.0, oy + my - 1.0, mw + 2.0, mh + 2.0],
+        COL_OUTER_SHADOW,
+        COL_OUTER_SHADOW,
+    );
+    draw_box(draw, [ox + mx, oy + my, mw, mh], COL_GOLD, COL_BG);
+    draw.fill([ox + mx + 1.0, oy + my + 1.0, mw - 2.0, 28.0], COL_HEADER);
+    draw.fill([ox + mx + 1.0, oy + my + 29.0, mw - 2.0, 1.0], COL_BORDER);
+
+    draw.text("Claimed Rewards", [ox + mx + 10.0, oy + my + 6.0], COL_GOLD, true);
+    let sub = format!(
+        "{} quest(s) claimed  •  +{} PP",
+        summary.quests_claimed, summary.total_pp
+    );
+    draw.text(&sub, [ox + mx + 10.0, oy + my + 18.0], COL_EMERALD, false);
+
+    if summary.items.is_empty() {
+        draw.text(
+            "Prestige Points awarded (no item rewards).",
+            [ox + mx + 24.0, oy + my + 78.0],
+            COL_TEXT_MUTED,
+            false,
+        );
+    } else {
+        for (slot, (item_id, qty)) in summary.items.iter().take(MODAL_MAX_ITEMS).enumerate() {
+            let r = modal_item_rect(slot);
+            let hovered = point_in(r, mouse);
+            draw_box(
+                draw,
+                [ox + r[0], oy + r[1], r[2], r[3]],
+                if hovered { COL_GOLD } else { COL_BORDER },
+                COL_CARD,
+            );
+            draw_item_icon(draw, host, item_id, [ox + r[0] + 2.0, oy + r[1] + 2.0]);
+            let qty_lbl = format!("x{qty}");
+            let qty_w = draw.text_width(&qty_lbl);
+            let name_raw = pretty_item_name(item_id);
+            let avail_w = (r[2] - 20.0 - qty_w - 8.0).max(24.0);
+            let name_short = if draw.text_width(&name_raw) <= avail_w {
+                name_raw
+            } else {
+                let mut s = String::new();
+                for ch in name_raw.chars() {
+                    let cand = format!("{s}{ch}...");
+                    if draw.text_width(&cand) > avail_w {
+                        break;
+                    }
+                    s.push(ch);
+                }
+                if s.is_empty() {
+                    name_raw.chars().take(1).collect()
+                } else {
+                    format!("{s}...")
+                }
+            };
+            draw.text(
+                &name_short,
+                [ox + r[0] + 20.0, oy + r[1] + 6.0],
+                COL_TEXT,
+                false,
+            );
+            draw.text(
+                &qty_lbl,
+                [ox + r[0] + r[2] - qty_w - 4.0, oy + r[1] + 6.0],
+                COL_GOLD,
+                true,
+            );
+        }
+        if summary.items.len() > MODAL_MAX_ITEMS {
+            let more = summary.items.len() - MODAL_MAX_ITEMS;
+            draw.text(
+                &format!("+ {more} more item type(s) added to inventory"),
+                [ox + mx + 14.0, oy + my + 148.0],
+                COL_TEXT_DIM,
+                false,
+            );
+        }
+    }
+
+    let [kx, ky, kw, kh] = CLAIM_MODAL_OK_RECT;
+    let ok_hover = point_in(CLAIM_MODAL_OK_RECT, mouse);
+    draw_box(
+        draw,
+        [ox + kx, oy + ky, kw, kh],
+        if ok_hover { 0xFFFF_F3B0 } else { COL_GOLD },
+        if ok_hover { 0xFFB0_7D10 } else { 0xFF7A_5608 },
+    );
+    let ok_w = draw.text_width("OK");
+    draw.text(
+        "OK",
+        [ox + kx + ((kw - ok_w) * 0.5).max(2.0), oy + ky + 4.0],
+        0xFFFF_FFFF,
+        true,
+    );
 }
 
 fn draw_perks_view(
@@ -1223,32 +1850,52 @@ fn draw_perks_view(
     oy: f32,
     snap: &GuiSnapshot,
     mouse: [f32; 2],
+    collapsed: bool,
 ) {
     let progress = &snap.progress;
     let page = progress.perks_page as usize;
     let total_pages = PERKS.len().div_ceil(PERKS_PER_PAGE);
+    let area_x = content_area_x(collapsed);
     let page_title = if page == 0 {
         "Prestige Perks — Toggles"
     } else {
         "Prestige Perks — Bundles"
     };
-    draw.text(page_title, [ox + 114.0, oy + 32.0], COL_GOLD, true);
+    draw.text(page_title, [ox + area_x + 2.0, oy + 32.0], COL_GOLD, true);
 
     draw_box(
         draw,
         [ox + PERK_PREV_RECT[0], oy + PERK_PREV_RECT[1], PERK_PREV_RECT[2], PERK_PREV_RECT[3]],
-        if point_in(PERK_PREV_RECT, mouse) { COL_CYAN } else { COL_BORDER_BRIGHT },
+        if snap.claim_summary.is_none() && point_in(PERK_PREV_RECT, mouse) {
+            COL_CYAN
+        } else {
+            COL_BORDER_BRIGHT
+        },
         COL_CARD,
     );
-    draw.text("<", [ox + PERK_PREV_RECT[0] + 14.0, oy + PERK_PREV_RECT[1] + 3.0], COL_TEXT, false);
+    draw.text(
+        "<",
+        [ox + PERK_PREV_RECT[0] + 14.0, oy + PERK_PREV_RECT[1] + 3.0],
+        COL_TEXT,
+        false,
+    );
 
     draw_box(
         draw,
         [ox + PERK_NEXT_RECT[0], oy + PERK_NEXT_RECT[1], PERK_NEXT_RECT[2], PERK_NEXT_RECT[3]],
-        if point_in(PERK_NEXT_RECT, mouse) { COL_CYAN } else { COL_BORDER_BRIGHT },
+        if snap.claim_summary.is_none() && point_in(PERK_NEXT_RECT, mouse) {
+            COL_CYAN
+        } else {
+            COL_BORDER_BRIGHT
+        },
         COL_CARD,
     );
-    draw.text(">", [ox + PERK_NEXT_RECT[0] + 14.0, oy + PERK_NEXT_RECT[1] + 3.0], COL_TEXT, false);
+    draw.text(
+        ">",
+        [ox + PERK_NEXT_RECT[0] + 14.0, oy + PERK_NEXT_RECT[1] + 3.0],
+        COL_TEXT,
+        false,
+    );
 
     draw.text(
         &format!("P{}/{total_pages} | {} PP", page + 1, progress.prestige_points),
@@ -1259,14 +1906,14 @@ fn draw_perks_view(
 
     let start = page * PERKS_PER_PAGE;
     for (slot, perk) in PERKS.iter().skip(start).take(PERKS_PER_PAGE).enumerate() {
-        let rect = perk_rect(slot);
+        let rect = perk_rect(slot, collapsed);
         draw_box(draw, [ox + rect[0], oy + rect[1], rect[2], rect[3]], COL_BORDER, COL_CARD);
         draw_item_icon(draw, host, perk.icon_item, [ox + rect[0] + 6.0, oy + rect[1] + 6.0]);
         draw.text(perk.name, [ox + rect[0] + 25.0, oy + rect[1] + 7.0], COL_TEXT, true);
         draw.text(perk.summary, [ox + rect[0] + 6.0, oy + rect[1] + 24.0], COL_TEXT_MUTED, false);
         draw.text(&format!("{} PP", perk.cost), [ox + rect[0] + 6.0, oy + rect[1] + 36.0], COL_GOLD, false);
 
-        let btn = perk_btn_rect(slot);
+        let btn = perk_btn_rect(slot, collapsed);
         let (border, bg, label) = match perk.kind {
             PerkKind::ToggleEffect { bit, .. } => {
                 if !progress.has_perk_unlocked(bit) {
@@ -1289,7 +1936,7 @@ fn draw_perks_view(
                 }
             }
         };
-        let hovered = point_in(btn, mouse);
+        let hovered = snap.claim_summary.is_none() && point_in(btn, mouse);
         draw_box(
             draw,
             [ox + btn[0], oy + btn[1], btn[2], btn[3]],
@@ -1307,30 +1954,43 @@ fn draw_teams_view(
     book: &QuestBook,
     snap: &GuiSnapshot,
     mouse: [f32; 2],
+    collapsed: bool,
 ) {
-    draw_box(draw, [ox + 112.0, oy + 30.0, 316.0, 52.0], COL_BORDER, COL_CARD);
+    let area_x = content_area_x(collapsed);
+    let area_w = content_area_w(collapsed);
+    draw_box(draw, [ox + area_x, oy + 30.0, area_w, 52.0], COL_BORDER, COL_CARD);
     if snap.team_name.is_empty() {
-        draw.text("Solo Player", [ox + 122.0, oy + 40.0], COL_TEXT, true);
-        draw.text("Create or join a team to sync quests & share Prestige Points.", [ox + 122.0, oy + 54.0], COL_TEXT_MUTED, false);
-        draw.text("Tip: /qteam create <name>", [ox + 122.0, oy + 66.0], COL_CYAN, false);
+        draw.text("Solo Player", [ox + area_x + 10.0, oy + 40.0], COL_TEXT, true);
+        draw.text(
+            "Create or join a team to sync quests & share Prestige Points.",
+            [ox + area_x + 10.0, oy + 54.0],
+            COL_TEXT_MUTED,
+            false,
+        );
+        draw.text("Tip: /qteam create <name>", [ox + area_x + 10.0, oy + 66.0], COL_CYAN, false);
     } else {
-        draw.text(&format!("Team: {}", snap.team_name), [ox + 122.0, oy + 39.0], COL_CYAN, true);
+        draw.text(
+            &format!("Team: {}", snap.team_name),
+            [ox + area_x + 10.0, oy + 39.0],
+            COL_CYAN,
+            true,
+        );
         let stats = format!(
             "Shared Pool: {} PP  |  Quests: {}/{}",
             snap.progress.prestige_points,
             snap.progress.claimed_count(),
             book.total_quests()
         );
-        draw.text(&stats, [ox + 122.0, oy + 53.0], COL_GOLD, false);
+        draw.text(&stats, [ox + area_x + 10.0, oy + 53.0], COL_GOLD, false);
         let members = if snap.team_members.is_empty() {
             "Members: -".to_owned()
         } else {
             format!("Members: {}", snap.team_members.join(", "))
         };
-        draw.text(&members, [ox + 122.0, oy + 66.0], COL_TEXT_MUTED, false);
+        draw.text(&members, [ox + area_x + 10.0, oy + 66.0], COL_TEXT_MUTED, false);
 
         let [lx, ly, lw, lh] = TEAM_LEAVE_BTN;
-        let hovered = point_in(TEAM_LEAVE_BTN, mouse);
+        let hovered = snap.claim_summary.is_none() && point_in(TEAM_LEAVE_BTN, mouse);
         draw_box(
             draw,
             [ox + lx, oy + ly, lw, lh],
@@ -1340,16 +2000,21 @@ fn draw_teams_view(
         draw.text("Leave Team", [ox + lx + 10.0, oy + ly + 4.0], COL_RED, false);
     }
 
-    draw_box(draw, [ox + 112.0, oy + 88.0, 316.0, 62.0], COL_BORDER, COL_CARD);
-    draw.text("PENDING INVITES", [ox + 122.0, oy + 93.0], COL_TEXT_DIM, false);
+    draw_box(draw, [ox + area_x, oy + 88.0, area_w, 62.0], COL_BORDER, COL_CARD);
+    draw.text("PENDING INVITES", [ox + area_x + 10.0, oy + 93.0], COL_TEXT_DIM, false);
     if snap.pending_invites.is_empty() {
-        draw.text("No pending team invites.", [ox + 122.0, oy + 112.0], COL_TEXT_MUTED, false);
+        draw.text(
+            "No pending team invites.",
+            [ox + area_x + 10.0, oy + 112.0],
+            COL_TEXT_MUTED,
+            false,
+        );
     } else {
         for (i, inv) in snap.pending_invites.iter().take(2).enumerate() {
             let ry = TEAM_INVITE_START_Y + (i as f32) * (TEAM_INVITE_ROW_H + 3.0);
-            draw.text(inv, [ox + 122.0, oy + ry + 3.0], COL_TEXT, false);
+            draw.text(inv, [ox + area_x + 10.0, oy + ry + 3.0], COL_TEXT, false);
             let jr = team_invite_join_rect(i);
-            let hovered = point_in(jr, mouse);
+            let hovered = snap.claim_summary.is_none() && point_in(jr, mouse);
             draw_box(
                 draw,
                 [ox + jr[0], oy + jr[1], jr[2], jr[3]],
@@ -1360,11 +2025,31 @@ fn draw_teams_view(
         }
     }
 
-    draw_box(draw, [ox + 112.0, oy + 156.0, 316.0, 64.0], COL_BORDER, COL_CARD);
-    draw.text("TEAM COMMANDS  (/qteam or /pbteam)", [ox + 122.0, oy + 162.0], COL_TEXT_DIM, false);
-    draw.text("/qteam create <name>   - Start a team", [ox + 122.0, oy + 175.0], COL_TEXT_MUTED, false);
-    draw.text("/qteam invite <player> - Invite teammate", [ox + 122.0, oy + 187.0], COL_TEXT_MUTED, false);
-    draw.text("/qteam join <name>     - Accept invite", [ox + 122.0, oy + 199.0], COL_TEXT_MUTED, false);
+    draw_box(draw, [ox + area_x, oy + 156.0, area_w, 64.0], COL_BORDER, COL_CARD);
+    draw.text(
+        "TEAM COMMANDS  (/qteam or /pbteam)",
+        [ox + area_x + 10.0, oy + 162.0],
+        COL_TEXT_DIM,
+        false,
+    );
+    draw.text(
+        "/qteam create <name>   - Start a team",
+        [ox + area_x + 10.0, oy + 175.0],
+        COL_TEXT_MUTED,
+        false,
+    );
+    draw.text(
+        "/qteam invite <player> - Invite teammate",
+        [ox + area_x + 10.0, oy + 187.0],
+        COL_TEXT_MUTED,
+        false,
+    );
+    draw.text(
+        "/qteam join <name>     - Accept invite",
+        [ox + area_x + 10.0, oy + 199.0],
+        COL_TEXT_MUTED,
+        false,
+    );
     draw.text("/qteam leave | info", [ox + 296.0, oy + 199.0], COL_TEXT_MUTED, false);
 }
 
@@ -1377,6 +2062,226 @@ impl Hooks for ProgressionBookMod {
         let book_key = r.item_key(BOOK_ITEM_ID);
         r.item_part(book_key, GuideBookItem);
         r.menu_part(MENU_ID, ProgressionMenu);
+        r.add_payload(
+            PayloadDeclaration::new(
+                action_payload_id(),
+                "1".to_owned(),
+                PayloadProtocol::Play,
+                PayloadDirection::ToServer,
+                true,
+                HandlerThread::Main,
+            ),
+            Some(Arc::new(ActionPayloadHandler)),
+            None,
+        );
+    }
+
+    fn screen_widgets(&self, _host: &dyn ClientHost, event: &mut ScreenWidgetsEvent<'_>) {
+        if !is_player_inventory_screen(event.screen.id, event.screen.menu) {
+            return;
+        }
+        let rect = inv_button_rect(event.screen.rect);
+        event.widgets.push(ScreenWidget::button(
+            INV_QUEST_WIDGET_ID,
+            Text::literal(""),
+            rect,
+        ));
+    }
+
+    fn screen_widget_click(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenWidgetClickEvent<'_>,
+    ) -> Option<bool> {
+        if event.id == INV_QUEST_WIDGET_ID
+            && is_player_inventory_screen(event.screen.id, event.screen.menu)
+        {
+            clear_client_canvas_state();
+            let _ = host.queue_payload_to_server(
+                &action_payload_id(),
+                PayloadBytes(vec![ACTION_OPEN_BOOK]),
+            );
+            return Some(true);
+        }
+        None
+    }
+
+    fn screen_render_post(&self, host: &dyn ClientHost, event: &mut ScreenRenderPostEvent<'_>) {
+        if !is_player_inventory_screen(event.screen.id, event.screen.menu) {
+            return;
+        }
+        let rect = inv_button_rect(event.screen.rect);
+        draw_item_icon(event.draw, host, BOOK_ITEM_ID, [rect[0] + 2.0, rect[1] + 2.0]);
+        if point_in(rect, event.screen.mouse) {
+            event.draw.text(
+                "Quests",
+                [rect[0] + rect[2] + 4.0, rect[1] + 6.0],
+                COL_GOLD,
+                true,
+            );
+        }
+    }
+
+    fn screen_mouse_button_pressed_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonPressedPreEvent<'_>,
+    ) -> Flow {
+        if event.button != 0 || !is_book_menu_screen(event.screen.id, event.screen.menu) {
+            return Flow::Continue;
+        }
+        let snap = host
+            .screen_extra_data()
+            .and_then(|b| GuiSnapshot::decode(&b))
+            .unwrap_or_default();
+        if snap.claim_summary.is_some()
+            || snap.progress.current_view == VIEW_PERKS
+            || snap.progress.current_view == VIEW_TEAMS
+        {
+            return Flow::Continue;
+        }
+        let collapsed = snap.progress.sidebar_collapsed;
+        let local = [
+            event.screen.mouse[0] - event.screen.rect[0],
+            event.screen.mouse[1] - event.screen.rect[1],
+        ];
+        if !is_point_in_canvas(local, collapsed) {
+            return Flow::Continue;
+        }
+        if let Ok(mut st) = client_canvas().lock() {
+            st.pressing = true;
+            st.dragging = false;
+            st.drag_start_mouse = local;
+            let (cur_x, cur_y) = st
+                .preview_pan
+                .unwrap_or((f32::from(snap.progress.pan_x), f32::from(snap.progress.pan_y)));
+            st.drag_start_pan = (cur_x.round() as i16, cur_y.round() as i16);
+        }
+        Flow::Continue
+    }
+
+    fn screen_mouse_dragged_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseDraggedPreEvent<'_>,
+    ) -> Flow {
+        if event.button != 0 || !is_book_menu_screen(event.screen.id, event.screen.menu) {
+            return Flow::Continue;
+        }
+        let local = [
+            event.screen.mouse[0] - event.screen.rect[0],
+            event.screen.mouse[1] - event.screen.rect[1],
+        ];
+        let mut should_cancel = false;
+        if let Ok(mut st) = client_canvas().lock()
+            && st.pressing
+        {
+            let dx = local[0] - st.drag_start_mouse[0];
+            let dy = local[1] - st.drag_start_mouse[1];
+            if !st.dragging && (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD_PX {
+                st.dragging = true;
+            }
+            if st.dragging {
+                let next_x = (f32::from(st.drag_start_pan.0) + dx)
+                    .clamp(f32::from(PAN_MIN), f32::from(PAN_MAX));
+                let next_y = (f32::from(st.drag_start_pan.1) + dy)
+                    .clamp(f32::from(PAN_MIN), f32::from(PAN_MAX));
+                st.preview_pan = Some((next_x, next_y));
+                if let Some(snap) = host.screen_extra_data().and_then(|b| GuiSnapshot::decode(&b)) {
+                    st.preview_base_server_pan = (snap.progress.pan_x, snap.progress.pan_y);
+                }
+                should_cancel = true;
+            }
+        }
+        if should_cancel {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn screen_mouse_button_released_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseButtonReleasedPreEvent<'_>,
+    ) -> Flow {
+        if event.button != 0 || !is_book_menu_screen(event.screen.id, event.screen.menu) {
+            return Flow::Continue;
+        }
+        let commit: Option<(i16, i16)> = if let Ok(mut st) = client_canvas().lock() {
+            let was_dragging = st.dragging;
+            let preview = st.preview_pan;
+            st.pressing = false;
+            st.dragging = false;
+            if was_dragging {
+                preview.map(|(px, py)| {
+                    (
+                        px.round().clamp(f32::from(PAN_MIN), f32::from(PAN_MAX)) as i16,
+                        py.round().clamp(f32::from(PAN_MIN), f32::from(PAN_MAX)) as i16,
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some((pan_x, pan_y)) = commit {
+            send_pan_action(host, pan_x, pan_y);
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn screen_mouse_scrolled_pre(
+        &self,
+        host: &dyn ClientHost,
+        event: &mut ScreenMouseScrolledPreEvent<'_>,
+    ) -> Flow {
+        if !is_book_menu_screen(event.screen.id, event.screen.menu) {
+            return Flow::Continue;
+        }
+        let snap = host
+            .screen_extra_data()
+            .and_then(|b| GuiSnapshot::decode(&b))
+            .unwrap_or_default();
+        if snap.claim_summary.is_some()
+            || snap.progress.current_view == VIEW_PERKS
+            || snap.progress.current_view == VIEW_TEAMS
+        {
+            return Flow::Continue;
+        }
+        let local = [
+            event.screen.mouse[0] - event.screen.rect[0],
+            event.screen.mouse[1] - event.screen.rect[1],
+        ];
+        if !is_point_in_canvas(local, snap.progress.sidebar_collapsed) {
+            return Flow::Continue;
+        }
+        let shift = (event.modifiers & 1) != 0;
+        let dx = if shift {
+            event.scroll[1] as f32 * WHEEL_PAN_STEP
+        } else {
+            event.scroll[0] as f32 * WHEEL_PAN_STEP
+        };
+        let dy = if shift {
+            0.0
+        } else {
+            event.scroll[1] as f32 * WHEEL_PAN_STEP
+        };
+        if dx.abs() < 0.1 && dy.abs() < 0.1 {
+            return Flow::Continue;
+        }
+        let (cur_x, cur_y) = current_effective_pan(snap.progress.pan_x, snap.progress.pan_y);
+        let next_x = (cur_x + dx).round().clamp(f32::from(PAN_MIN), f32::from(PAN_MAX)) as i16;
+        let next_y = (cur_y + dy).round().clamp(f32::from(PAN_MIN), f32::from(PAN_MAX)) as i16;
+        if let Ok(mut st) = client_canvas().lock() {
+            st.preview_pan = Some((f32::from(next_x), f32::from(next_y)));
+            st.preview_base_server_pan = (snap.progress.pan_x, snap.progress.pan_y);
+        }
+        send_pan_action(host, next_x, next_y);
+        Flow::Cancel
     }
 
     fn items(&self, _cx: &RegistrationContext, event: &mut ItemsEvent<'_>) {
@@ -1423,12 +2328,12 @@ impl Hooks for ProgressionBookMod {
                 Some("open") => {
                     let mut p = load_progress(host, player);
                     p.current_view = book.first_chapter_id();
-                    open_book_menu(host, player, &book, Some(p));
+                    open_book_menu(host, player, &book, Some(p), None);
                 }
                 Some("perks") => {
                     let mut p = load_progress(host, player);
                     p.current_view = VIEW_PERKS;
-                    open_book_menu(host, player, &book, Some(p));
+                    open_book_menu(host, player, &book, Some(p), None);
                 }
                 _ => {
                     let (progress, _, _) = scan_player_progress(host, player, &book);

@@ -1,6 +1,6 @@
 [package]
 name = "progression_book"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 license = "MIT"
 description = "Dynamic FTB Quests-style Progression & Prestige Book mod for Horizon supporting up to 512 quests, 64 scrollable chapters, pannable node-graph canvas, TOML quest packs, 12 Prestige perks, and multiplayer teams."

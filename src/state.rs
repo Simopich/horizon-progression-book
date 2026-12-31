@@ -1,11 +1,14 @@
 //! Persistent progression state (512-bit quest bitset), NBT codec, and client GUI snapshot.
 
+use std::collections::BTreeMap;
+
 use mod_api::{Compound, Tag};
 
 use crate::config::{MAX_QUESTS, PERKS, PerkKind, QuestBook, QuestGoal, VIEW_PERKS, VIEW_TEAMS};
 
 pub const NBT_ROOT_KEY: &str = "progression_book";
-const SNAPSHOT_MAGIC: [u8; 4] = *b"PGB3";
+const SNAPSHOT_MAGIC: [u8; 4] = *b"PGB4";
+const SNAPSHOT_MAGIC_V3: [u8; 4] = *b"PGB3";
 pub const NO_QUEST_SELECTED: u16 = u16::MAX;
 
 /// Compact 512-bit bitset supporting up to `MAX_QUESTS = 512` quests seamlessly.
@@ -132,6 +135,8 @@ pub struct PlayerProgress {
     pub pan_y: i16,
     /// Active page index in the Prestige Perks shop (`0` or `1`).
     pub perks_page: u8,
+    /// Whether the left chapter sidebar is collapsed to a narrow rail.
+    pub sidebar_collapsed: bool,
 }
 
 impl PlayerProgress {
@@ -176,6 +181,37 @@ impl PlayerProgress {
         self.claimed.set(id);
         self.prestige_points = self.prestige_points.saturating_add(spec.prestige_points);
         Some(spec.prestige_points)
+    }
+
+    /// Claims every completed, unclaimed quest across ALL chapters and returns the aggregated summary.
+    pub fn claim_all(&mut self, book: &QuestBook) -> ClaimSummary {
+        let mut quest_ids: Vec<u16> = book.quests.iter().map(|q| q.id).collect();
+        quest_ids.sort_unstable();
+        let mut quests_claimed = 0u32;
+        let mut total_pp = 0u32;
+        let mut item_totals: BTreeMap<String, u32> = BTreeMap::new();
+
+        for qid in quest_ids {
+            if let Some(points) = self.claim(book, qid) {
+                quests_claimed += 1;
+                total_pp = total_pp.saturating_add(points);
+                if let Some(spec) = book.quest_by_id(qid) {
+                    for reward in &spec.rewards {
+                        if reward.count == 0 {
+                            continue;
+                        }
+                        let entry = item_totals.entry(reward.item_id.clone()).or_insert(0);
+                        *entry = (*entry).saturating_add(reward.count);
+                    }
+                }
+            }
+        }
+
+        ClaimSummary {
+            quests_claimed,
+            total_pp,
+            items: item_totals.into_iter().collect(),
+        }
     }
 
     pub fn claimed_count(&self) -> u32 {
@@ -394,6 +430,7 @@ impl PlayerProgress {
             pan_x: get_i32("pan_x").clamp(-1000, 1000) as i16,
             pan_y: get_i32("pan_y").clamp(-1000, 1000) as i16,
             perks_page: get_u32("perks_page").min(1) as u8,
+            sidebar_collapsed: get_bool("sidebar_collapsed"),
         }
     }
 
@@ -429,8 +466,20 @@ impl PlayerProgress {
         sub.insert("pan_x".into(), Tag::Int(i32::from(self.pan_x)));
         sub.insert("pan_y".into(), Tag::Int(i32::from(self.pan_y)));
         sub.insert("perks_page".into(), Tag::Int(i32::from(self.perks_page)));
+        sub.insert(
+            "sidebar_collapsed".into(),
+            Tag::Byte(i8::from(self.sidebar_collapsed)),
+        );
         root.insert(NBT_ROOT_KEY.into(), Tag::Compound(sub));
     }
+}
+
+/// Aggregated rewards summary shown in the Claim All modal.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClaimSummary {
+    pub quests_claimed: u32,
+    pub total_pp: u32,
+    pub items: Vec<(String, u32)>,
 }
 
 /// Complete client GUI snapshot sent via `player.open_mod_menu(..., extra, ...)`.
@@ -442,11 +491,13 @@ pub struct GuiSnapshot {
     pub team_name: String,
     pub team_members: Vec<String>,
     pub pending_invites: Vec<String>,
+    /// Optional Claim All rewards modal to display on top of the GUI.
+    pub claim_summary: Option<ClaimSummary>,
 }
 
 impl GuiSnapshot {
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(200);
+        let mut out = Vec::with_capacity(240);
         out.extend_from_slice(&SNAPSHOT_MAGIC);
         out.extend_from_slice(&self.progress.unlocked.to_bytes());
         out.extend_from_slice(&self.progress.claimed.to_bytes());
@@ -472,11 +523,36 @@ impl GuiSnapshot {
         for inv in self.pending_invites.iter().take(ic) {
             write_short_str(&mut out, inv);
         }
+
+        // v4 extension: flags byte + optional ClaimSummary
+        let mut flags = 0u8;
+        if self.progress.sidebar_collapsed {
+            flags |= 0b01;
+        }
+        if self.claim_summary.is_some() {
+            flags |= 0b10;
+        }
+        out.push(flags);
+        if let Some(summary) = &self.claim_summary {
+            out.extend_from_slice(&summary.quests_claimed.to_le_bytes());
+            out.extend_from_slice(&summary.total_pp.to_le_bytes());
+            let count = summary.items.len().min(64);
+            out.push(count as u8);
+            for (item_id, qty) in summary.items.iter().take(count) {
+                write_short_str_max(&mut out, item_id, 64);
+                out.extend_from_slice(&qty.to_le_bytes());
+            }
+        }
         out
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() < 156 || bytes[0..4] != SNAPSHOT_MAGIC {
+        if bytes.len() < 156 {
+            return None;
+        }
+        let is_v4 = bytes[0..4] == SNAPSHOT_MAGIC;
+        let is_v3 = bytes[0..4] == SNAPSHOT_MAGIC_V3;
+        if !is_v4 && !is_v3 {
             return None;
         }
         let unlocked = Bitset512::from_bytes(&bytes[4..68])?;
@@ -511,6 +587,38 @@ impl GuiSnapshot {
             }
         }
 
+        let mut sidebar_collapsed = false;
+        let mut claim_summary = None;
+        if is_v4 && let Some(&flags) = bytes.get(cur) {
+            cur += 1;
+            sidebar_collapsed = (flags & 0b01) != 0;
+            if (flags & 0b10) != 0 && cur + 9 <= bytes.len() {
+                let quests_claimed = u32::from_le_bytes(bytes[cur..cur + 4].try_into().ok()?);
+                cur += 4;
+                let total_pp = u32::from_le_bytes(bytes[cur..cur + 4].try_into().ok()?);
+                cur += 4;
+                let item_count = bytes[cur] as usize;
+                cur += 1;
+                let mut items = Vec::with_capacity(item_count.min(64));
+                for _ in 0..item_count.min(64) {
+                    let Some(item_id) = read_short_str(bytes, &mut cur) else {
+                        break;
+                    };
+                    if cur + 4 > bytes.len() {
+                        break;
+                    }
+                    let qty = u32::from_le_bytes(bytes[cur..cur + 4].try_into().ok()?);
+                    cur += 4;
+                    items.push((item_id, qty));
+                }
+                claim_summary = Some(ClaimSummary {
+                    quests_claimed,
+                    total_pp,
+                    items,
+                });
+            }
+        }
+
         Some(Self {
             progress: PlayerProgress {
                 unlocked,
@@ -525,18 +633,24 @@ impl GuiSnapshot {
                 pan_x,
                 pan_y,
                 perks_page,
+                sidebar_collapsed,
             },
             selected_percent,
             team_name,
             team_members,
             pending_invites,
+            claim_summary,
         })
     }
 }
 
 fn write_short_str(out: &mut Vec<u8>, s: &str) {
+    write_short_str_max(out, s, 32);
+}
+
+fn write_short_str_max(out: &mut Vec<u8>, s: &str, max_len: usize) {
     let bytes = s.as_bytes();
-    let len = bytes.len().min(32);
+    let len = bytes.len().min(max_len);
     out.push(len as u8);
     out.extend_from_slice(&bytes[..len]);
 }
@@ -598,6 +712,7 @@ mod tests {
             pan_x: -120,
             pan_y: 48,
             perks_page: 1,
+            sidebar_collapsed: true,
             ..Default::default()
         };
         progress.unlock(240);
@@ -613,9 +728,37 @@ mod tests {
             team_name: "SkyForge".into(),
             team_members: vec!["Alice".into(), "Bob".into()],
             pending_invites: vec!["Crew".into()],
+            claim_summary: Some(ClaimSummary {
+                quests_claimed: 3,
+                total_pp: 7,
+                items: vec![
+                    ("minecraft:oak_sapling".into(), 8),
+                    ("minecraft:apple".into(), 2),
+                ],
+            }),
         };
         let encoded = snap.encode();
         assert_eq!(GuiSnapshot::decode(&encoded), Some(snap));
+    }
+
+    #[test]
+    fn claim_all_aggregates_across_all_chapters() {
+        let book = QuestBook::default_skyblock();
+        let mut p = PlayerProgress::default();
+        // Unlock quests from different chapters (0, 1, 2)
+        p.unlock(0); // Ch 0: 4x oak_sapling, 2x apple, 1 PP
+        p.unlock(3); // Ch 0: 8x bone_meal, 4x dirt, 1 PP
+        p.unlock(9); // Ch 2: 16x bone_meal, 4x oak_sapling, 1 PP
+        let summary = p.claim_all(&book);
+        assert_eq!(summary.quests_claimed, 3);
+        assert_eq!(summary.total_pp, 3);
+        assert_eq!(p.prestige_points, 3);
+        assert_eq!(p.ready_count(), 0);
+        let map: BTreeMap<_, _> = summary.items.into_iter().collect();
+        assert_eq!(map.get("minecraft:oak_sapling"), Some(&8));
+        assert_eq!(map.get("minecraft:bone_meal"), Some(&24));
+        assert_eq!(map.get("minecraft:apple"), Some(&2));
+        assert_eq!(map.get("minecraft:dirt"), Some(&4));
     }
 
     #[test]

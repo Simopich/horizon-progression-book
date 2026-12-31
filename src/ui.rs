@@ -1,5 +1,6 @@
-//! FTB Quests-inspired widescreen UI with scrollable chapter sidebar, pannable node-graph
-//! canvas (supporting 512+ quests), paginated Prestige shop, and hit-testing.
+//! FTB Quests-inspired widescreen UI with collapsible chapter sidebar, pannable/draggable
+//! node-graph canvas (supporting 512+ quests), Claim All rewards modal, paginated Prestige
+//! shop, and hit-testing.
 
 use mod_api::DrawContext;
 
@@ -33,13 +34,17 @@ pub const COL_RED: u32 = 0xFFF8_7171;
 
 // Header bar
 pub const HEADER_H: f32 = 24.0;
-pub const REFRESH_RECT: [f32; 4] = [384.0, 5.0, 44.0, 14.0];
+pub const CLAIM_ALL_RECT: [f32; 4] = [312.0, 5.0, 72.0, 14.0];
+pub const REFRESH_RECT: [f32; 4] = [388.0, 5.0, 42.0, 14.0];
 
-// Left scrollable vertical chapter sidebar
+// Left scrollable vertical chapter sidebar (expanded & collapsed rail)
 pub const SIDEBAR_W: f32 = 104.0;
+pub const SIDEBAR_COLLAPSED_W: f32 = 22.0;
 pub const SIDEBAR_VISIBLE_CHAPTERS: usize = 4;
-pub const SIDEBAR_SCROLL_UP: [f32; 4] = [66.0, 26.0, 15.0, 10.0];
-pub const SIDEBAR_SCROLL_DN: [f32; 4] = [83.0, 26.0, 15.0, 10.0];
+pub const SIDEBAR_SCROLL_UP: [f32; 4] = [54.0, 26.0, 14.0, 10.0];
+pub const SIDEBAR_SCROLL_DN: [f32; 4] = [70.0, 26.0, 14.0, 10.0];
+pub const SIDEBAR_TOGGLE_EXPANDED: [f32; 4] = [86.0, 26.0, 14.0, 10.0];
+pub const SIDEBAR_TOGGLE_COLLAPSED: [f32; 4] = [4.0, 28.0, 14.0, 18.0];
 pub const SIDEBAR_ITEM_X: f32 = 6.0;
 pub const SIDEBAR_ITEM_W: f32 = 92.0;
 pub const SIDEBAR_ITEM_H: f32 = 28.0;
@@ -48,20 +53,19 @@ pub const SIDEBAR_CHAPTER_GAP: f32 = 3.0;
 pub const SIDEBAR_UTIL_Y: f32 = 176.0;
 pub const SIDEBAR_UTIL_H: f32 = 22.0;
 
-// Pannable quest node-graph canvas (middle column)
+// Pannable quest node-graph canvas (middle column, dynamically widens when sidebar collapses)
 pub const CANVAS_X: f32 = 108.0;
+pub const CANVAS_X_COLLAPSED: f32 = 26.0;
 pub const CANVAS_Y: f32 = 28.0;
 pub const CANVAS_W: f32 = 188.0;
+pub const CANVAS_W_COLLAPSED: f32 = 270.0;
 pub const CANVAS_H: f32 = 194.0;
 pub const NODE_SIZE: f32 = 24.0;
 pub const PAN_STEP: i16 = 56;
-
-// Compact pan controls pinned to canvas top-right
-pub const PAN_LEFT_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 68.0, CANVAS_Y + 3.0, 12.0, 12.0];
-pub const PAN_UP_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 55.0, CANVAS_Y + 3.0, 12.0, 12.0];
-pub const PAN_RESET_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 42.0, CANVAS_Y + 3.0, 12.0, 12.0];
-pub const PAN_DOWN_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 29.0, CANVAS_Y + 3.0, 12.0, 12.0];
-pub const PAN_RIGHT_RECT: [f32; 4] = [CANVAS_X + CANVAS_W - 16.0, CANVAS_Y + 3.0, 12.0, 12.0];
+pub const PAN_MIN: i16 = -900;
+pub const PAN_MAX: i16 = 300;
+pub const DRAG_THRESHOLD_PX: f32 = 4.0;
+pub const WHEEL_PAN_STEP: f32 = 28.0;
 
 // Right quest detail inspector
 pub const INSP_X: f32 = 300.0;
@@ -70,11 +74,14 @@ pub const INSP_W: f32 = 130.0;
 pub const INSP_H: f32 = 194.0;
 pub const CLAIM_BTN_RECT: [f32; 4] = [INSP_X + 8.0, INSP_Y + INSP_H - 25.0, INSP_W - 16.0, 18.0];
 
+// Claim All rewards summary modal
+pub const MODAL_MAX_ITEMS: usize = 10;
+pub const CLAIM_MODAL_RECT: [f32; 4] = [88.0, 38.0, 260.0, 166.0];
+pub const CLAIM_MODAL_OK_RECT: [f32; 4] = [183.0, 180.0, 70.0, 16.0];
+
 // Prestige Perks grid (2 cols x 3 rows = 6 perks per page, 2 pages = 12 perks)
 pub const PERKS_PER_PAGE: usize = 6;
-pub const PERK_AREA_X: f32 = 112.0;
 pub const PERK_AREA_Y: f32 = 48.0;
-pub const PERK_W: f32 = 155.0;
 pub const PERK_H: f32 = 50.0;
 pub const PERK_COL_GAP: f32 = 6.0;
 pub const PERK_ROW_GAP: f32 = 5.0;
@@ -98,6 +105,7 @@ pub const BTN_VIEW_PERKS: i32 = 3100;
 pub const BTN_VIEW_TEAMS: i32 = 3101;
 pub const BTN_SIDEBAR_UP: i32 = 3110;
 pub const BTN_SIDEBAR_DOWN: i32 = 3111;
+pub const BTN_TOGGLE_SIDEBAR: i32 = 3112;
 pub const BTN_PAN_LEFT: i32 = 3120;
 pub const BTN_PAN_RIGHT: i32 = 3121;
 pub const BTN_PAN_UP: i32 = 3122;
@@ -107,8 +115,53 @@ pub const BTN_PERK_BASE: i32 = 3200; // 3200..=3231
 pub const BTN_PERKS_PAGE_PREV: i32 = 3290;
 pub const BTN_PERKS_PAGE_NEXT: i32 = 3291;
 pub const BTN_REFRESH: i32 = 3300;
+pub const BTN_CLAIM_ALL: i32 = 3301;
+pub const BTN_CLOSE_MODAL: i32 = 3302;
 pub const BTN_TEAM_LEAVE: i32 = 3400;
 pub const BTN_TEAM_JOIN_INVITE_BASE: i32 = 3410; // 3410..=3419
+
+pub fn sidebar_width(collapsed: bool) -> f32 {
+    if collapsed {
+        SIDEBAR_COLLAPSED_W
+    } else {
+        SIDEBAR_W
+    }
+}
+
+pub fn sidebar_toggle_rect(collapsed: bool) -> [f32; 4] {
+    if collapsed {
+        SIDEBAR_TOGGLE_COLLAPSED
+    } else {
+        SIDEBAR_TOGGLE_EXPANDED
+    }
+}
+
+pub fn canvas_rect(collapsed: bool) -> [f32; 4] {
+    if collapsed {
+        [CANVAS_X_COLLAPSED, CANVAS_Y, CANVAS_W_COLLAPSED, CANVAS_H]
+    } else {
+        [CANVAS_X, CANVAS_Y, CANVAS_W, CANVAS_H]
+    }
+}
+
+pub fn content_area_x(collapsed: bool) -> f32 {
+    if collapsed { 28.0 } else { 112.0 }
+}
+
+pub fn content_area_w(collapsed: bool) -> f32 {
+    if collapsed { 400.0 } else { 316.0 }
+}
+
+pub fn pan_button_rects(collapsed: bool) -> [([f32; 4], i32, &'static str); 5] {
+    let [cx, cy, cw, _] = canvas_rect(collapsed);
+    [
+        ([cx + cw - 68.0, cy + 3.0, 12.0, 12.0], BTN_PAN_LEFT, "<"),
+        ([cx + cw - 55.0, cy + 3.0, 12.0, 12.0], BTN_PAN_UP, "^"),
+        ([cx + cw - 42.0, cy + 3.0, 12.0, 12.0], BTN_PAN_RESET, "o"),
+        ([cx + cw - 29.0, cy + 3.0, 12.0, 12.0], BTN_PAN_DOWN, "v"),
+        ([cx + cw - 16.0, cy + 3.0, 12.0, 12.0], BTN_PAN_RIGHT, ">"),
+    ]
+}
 
 pub fn sidebar_chapter_rect(visible_slot: usize) -> [f32; 4] {
     [
@@ -119,54 +172,82 @@ pub fn sidebar_chapter_rect(visible_slot: usize) -> [f32; 4] {
     ]
 }
 
-pub fn sidebar_perks_rect() -> [f32; 4] {
-    [SIDEBAR_ITEM_X, SIDEBAR_UTIL_Y, SIDEBAR_ITEM_W, SIDEBAR_UTIL_H]
+pub fn sidebar_perks_rect(collapsed: bool) -> [f32; 4] {
+    if collapsed {
+        [2.0, SIDEBAR_UTIL_Y, SIDEBAR_COLLAPSED_W - 4.0, SIDEBAR_UTIL_H]
+    } else {
+        [SIDEBAR_ITEM_X, SIDEBAR_UTIL_Y, SIDEBAR_ITEM_W, SIDEBAR_UTIL_H]
+    }
 }
 
-pub fn sidebar_teams_rect() -> [f32; 4] {
+pub fn sidebar_teams_rect(collapsed: bool) -> [f32; 4] {
+    if collapsed {
+        [
+            2.0,
+            SIDEBAR_UTIL_Y + SIDEBAR_UTIL_H + 4.0,
+            SIDEBAR_COLLAPSED_W - 4.0,
+            SIDEBAR_UTIL_H,
+        ]
+    } else {
+        [
+            SIDEBAR_ITEM_X,
+            SIDEBAR_UTIL_Y + SIDEBAR_UTIL_H + 4.0,
+            SIDEBAR_ITEM_W,
+            SIDEBAR_UTIL_H,
+        ]
+    }
+}
+
+pub fn modal_item_rect(slot: usize) -> [f32; 4] {
+    let [mx, my, mw, _] = CLAIM_MODAL_RECT;
+    let col = (slot % 2) as f32;
+    let row = (slot / 2) as f32;
+    let cell_w = (mw - 24.0) * 0.5;
+    let cell_h = 20.0;
     [
-        SIDEBAR_ITEM_X,
-        SIDEBAR_UTIL_Y + SIDEBAR_UTIL_H + 4.0,
-        SIDEBAR_ITEM_W,
-        SIDEBAR_UTIL_H,
+        mx + 10.0 + col * (cell_w + 4.0),
+        my + 36.0 + row * (cell_h + 2.0),
+        cell_w,
+        cell_h,
     ]
 }
 
-pub fn node_rect(quest: &QuestSpec, pan_x: i16, pan_y: i16) -> [f32; 4] {
-    [
-        CANVAS_X + quest.x + f32::from(pan_x),
-        CANVAS_Y + quest.y + f32::from(pan_y),
-        NODE_SIZE,
-        NODE_SIZE,
-    ]
+pub fn node_rect(quest: &QuestSpec, pan_x: f32, pan_y: f32, collapsed: bool) -> [f32; 4] {
+    let [cx, cy, _, _] = canvas_rect(collapsed);
+    [cx + quest.x + pan_x, cy + quest.y + pan_y, NODE_SIZE, NODE_SIZE]
 }
 
-pub fn node_center(quest: &QuestSpec, pan_x: i16, pan_y: i16) -> [f32; 2] {
-    let [nx, ny, nw, nh] = node_rect(quest, pan_x, pan_y);
+pub fn node_center(quest: &QuestSpec, pan_x: f32, pan_y: f32, collapsed: bool) -> [f32; 2] {
+    let [nx, ny, nw, nh] = node_rect(quest, pan_x, pan_y, collapsed);
     [nx + nw * 0.5, ny + nh * 0.5]
 }
 
-pub fn is_node_visible(rect: [f32; 4]) -> bool {
+pub fn canvas_viewport_rect(collapsed: bool) -> [f32; 4] {
+    let [cx, cy, cw, ch] = canvas_rect(collapsed);
+    [cx + 2.0, cy + 16.0, cw - 4.0, ch - 18.0]
+}
+
+pub fn is_node_visible(rect: [f32; 4], collapsed: bool) -> bool {
     let [x, y, w, h] = rect;
-    x >= CANVAS_X + 2.0
-        && y >= CANVAS_Y + 16.0
-        && x + w <= CANVAS_X + CANVAS_W - 2.0
-        && y + h <= CANVAS_Y + CANVAS_H - 2.0
+    let [vx, vy, vw, vh] = canvas_viewport_rect(collapsed);
+    x + w > vx && x < vx + vw && y + h > vy && y < vy + vh
 }
 
-pub fn is_point_in_canvas(pt: [f32; 2]) -> bool {
-    pt[0] >= CANVAS_X + 2.0
-        && pt[0] <= CANVAS_X + CANVAS_W - 2.0
-        && pt[1] >= CANVAS_Y + 16.0
-        && pt[1] <= CANVAS_Y + CANVAS_H - 2.0
+pub fn is_point_in_canvas(pt: [f32; 2], collapsed: bool) -> bool {
+    point_in(canvas_viewport_rect(collapsed), pt)
 }
 
-/// Clips a segment `(a, b)` against the canvas viewport rectangle using Liang-Barsky.
-pub fn clip_segment_to_canvas(a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
-    let xmin = CANVAS_X + 2.0;
-    let xmax = CANVAS_X + CANVAS_W - 2.0;
-    let ymin = CANVAS_Y + 16.0;
-    let ymax = CANVAS_Y + CANVAS_H - 2.0;
+/// Clips a segment `(a, b)` against the active canvas viewport rectangle using Liang-Barsky.
+pub fn clip_segment_to_canvas(
+    a: [f32; 2],
+    b: [f32; 2],
+    collapsed: bool,
+) -> Option<([f32; 2], [f32; 2])> {
+    let [vx, vy, vw, vh] = canvas_viewport_rect(collapsed);
+    let xmin = vx;
+    let xmax = vx + vw;
+    let ymin = vy;
+    let ymax = vy + vh;
 
     let dx = b[0] - a[0];
     let dy = b[1] - a[1];
@@ -209,19 +290,22 @@ pub fn clip_segment_to_canvas(a: [f32; 2], b: [f32; 2]) -> Option<([f32; 2], [f3
     ))
 }
 
-pub fn perk_rect(slot: usize) -> [f32; 4] {
+pub fn perk_rect(slot: usize, collapsed: bool) -> [f32; 4] {
+    let area_x = content_area_x(collapsed);
+    let area_w = content_area_w(collapsed);
+    let perk_w = (area_w - PERK_COL_GAP) * 0.5;
     let col = (slot % 2) as f32;
     let row = (slot / 2) as f32;
     [
-        PERK_AREA_X + col * (PERK_W + PERK_COL_GAP),
+        area_x + col * (perk_w + PERK_COL_GAP),
         PERK_AREA_Y + row * (PERK_H + PERK_ROW_GAP),
-        PERK_W,
+        perk_w,
         PERK_H,
     ]
 }
 
-pub fn perk_btn_rect(slot: usize) -> [f32; 4] {
-    let [px, py, pw, ph] = perk_rect(slot);
+pub fn perk_btn_rect(slot: usize, collapsed: bool) -> [f32; 4] {
+    let [px, py, pw, ph] = perk_rect(slot, collapsed);
     [
         px + pw - PERK_BTN_W - 6.0,
         py + ph - PERK_BTN_H - 6.0,
@@ -322,38 +406,61 @@ pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
-pub fn hit_test(snapshot: &GuiSnapshot, book: &QuestBook, at: [f32; 2]) -> Option<i32> {
+pub fn hit_test(
+    snapshot: &GuiSnapshot,
+    book: &QuestBook,
+    at: [f32; 2],
+    pan_override: Option<(f32, f32)>,
+) -> Option<i32> {
+    // When the Claim All rewards summary modal is visible, capture all clicks for dismissal.
+    if snapshot.claim_summary.is_some() {
+        if point_in(CLAIM_MODAL_OK_RECT, at) || !point_in(CLAIM_MODAL_RECT, at) {
+            return Some(BTN_CLOSE_MODAL);
+        }
+        return None;
+    }
+
+    if point_in(CLAIM_ALL_RECT, at) {
+        return Some(BTN_CLAIM_ALL);
+    }
     if point_in(REFRESH_RECT, at) {
         return Some(BTN_REFRESH);
     }
 
-    let ordered = book.ordered_chapters();
-    if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
-        if point_in(SIDEBAR_SCROLL_UP, at) {
-            return Some(BTN_SIDEBAR_UP);
+    let collapsed = snapshot.progress.sidebar_collapsed;
+    if point_in(sidebar_toggle_rect(collapsed), at) {
+        return Some(BTN_TOGGLE_SIDEBAR);
+    }
+
+    if !collapsed {
+        let ordered = book.ordered_chapters();
+        if ordered.len() > SIDEBAR_VISIBLE_CHAPTERS {
+            if point_in(SIDEBAR_SCROLL_UP, at) {
+                return Some(BTN_SIDEBAR_UP);
+            }
+            if point_in(SIDEBAR_SCROLL_DN, at) {
+                return Some(BTN_SIDEBAR_DOWN);
+            }
         }
-        if point_in(SIDEBAR_SCROLL_DN, at) {
-            return Some(BTN_SIDEBAR_DOWN);
+
+        let max_scroll = ordered.len().saturating_sub(SIDEBAR_VISIBLE_CHAPTERS);
+        let scroll = (snapshot.progress.sidebar_scroll as usize).min(max_scroll);
+        for (slot, ch) in ordered
+            .iter()
+            .skip(scroll)
+            .take(SIDEBAR_VISIBLE_CHAPTERS)
+            .enumerate()
+        {
+            if point_in(sidebar_chapter_rect(slot), at) {
+                return Some(BTN_CHAPTER_BASE + i32::from(ch.id));
+            }
         }
     }
 
-    let max_scroll = ordered.len().saturating_sub(SIDEBAR_VISIBLE_CHAPTERS);
-    let scroll = (snapshot.progress.sidebar_scroll as usize).min(max_scroll);
-    for (slot, ch) in ordered
-        .iter()
-        .skip(scroll)
-        .take(SIDEBAR_VISIBLE_CHAPTERS)
-        .enumerate()
-    {
-        if point_in(sidebar_chapter_rect(slot), at) {
-            return Some(BTN_CHAPTER_BASE + i32::from(ch.id));
-        }
-    }
-
-    if point_in(sidebar_perks_rect(), at) {
+    if point_in(sidebar_perks_rect(collapsed), at) {
         return Some(BTN_VIEW_PERKS);
     }
-    if point_in(sidebar_teams_rect(), at) {
+    if point_in(sidebar_teams_rect(collapsed), at) {
         return Some(BTN_VIEW_TEAMS);
     }
 
@@ -368,7 +475,7 @@ pub fn hit_test(snapshot: &GuiSnapshot, book: &QuestBook, at: [f32; 2]) -> Optio
         let page = snapshot.progress.perks_page as usize;
         let start = page * PERKS_PER_PAGE;
         for (slot, perk) in PERKS.iter().skip(start).take(PERKS_PER_PAGE).enumerate() {
-            if point_in(perk_btn_rect(slot), at) {
+            if point_in(perk_btn_rect(slot, collapsed), at) {
                 return Some(BTN_PERK_BASE + i32::from(perk.index));
             }
         }
@@ -388,29 +495,21 @@ pub fn hit_test(snapshot: &GuiSnapshot, book: &QuestBook, at: [f32; 2]) -> Optio
     }
 
     // Pan controls inside canvas top-right
-    if point_in(PAN_LEFT_RECT, at) {
-        return Some(BTN_PAN_LEFT);
-    }
-    if point_in(PAN_UP_RECT, at) {
-        return Some(BTN_PAN_UP);
-    }
-    if point_in(PAN_RESET_RECT, at) {
-        return Some(BTN_PAN_RESET);
-    }
-    if point_in(PAN_DOWN_RECT, at) {
-        return Some(BTN_PAN_DOWN);
-    }
-    if point_in(PAN_RIGHT_RECT, at) {
-        return Some(BTN_PAN_RIGHT);
+    for (rect, btn_id, _) in pan_button_rects(collapsed) {
+        if point_in(rect, at) {
+            return Some(btn_id);
+        }
     }
 
-    // Quest canvas node clicks (only visible nodes)
-    let pan_x = snapshot.progress.pan_x;
-    let pan_y = snapshot.progress.pan_y;
-    for quest in book.chapter_quests(view) {
-        let rect = node_rect(quest, pan_x, pan_y);
-        if is_node_visible(rect) && point_in(rect, at) {
-            return Some(BTN_SELECT_QUEST_BASE + i32::from(quest.id));
+    // Quest canvas node clicks (only visible nodes inside viewport)
+    let (pan_x, pan_y) =
+        pan_override.unwrap_or((f32::from(snapshot.progress.pan_x), f32::from(snapshot.progress.pan_y)));
+    if is_point_in_canvas(at, collapsed) {
+        for quest in book.chapter_quests(view) {
+            let rect = node_rect(quest, pan_x, pan_y, collapsed);
+            if is_node_visible(rect, collapsed) && point_in(rect, at) {
+                return Some(BTN_SELECT_QUEST_BASE + i32::from(quest.id));
+            }
         }
     }
 
@@ -426,16 +525,66 @@ pub fn hit_test(snapshot: &GuiSnapshot, book: &QuestBook, at: [f32; 2]) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::state::ClaimSummary;
 
     #[test]
     fn clip_segment_keeps_interior_and_drops_outside() {
         let inside_a = [CANVAS_X + 20.0, CANVAS_Y + 40.0];
         let inside_b = [CANVAS_X + 80.0, CANVAS_Y + 60.0];
-        assert_eq!(clip_segment_to_canvas(inside_a, inside_b), Some((inside_a, inside_b)));
+        assert_eq!(
+            clip_segment_to_canvas(inside_a, inside_b, false),
+            Some((inside_a, inside_b))
+        );
 
         let outside_a = [CANVAS_X - 80.0, CANVAS_Y + 40.0];
         let outside_b = [CANVAS_X - 20.0, CANVAS_Y + 40.0];
-        assert_eq!(clip_segment_to_canvas(outside_a, outside_b), None);
+        assert_eq!(clip_segment_to_canvas(outside_a, outside_b, false), None);
+    }
+
+    #[test]
+    fn collapsed_sidebar_expands_canvas_width() {
+        let expanded = canvas_rect(false);
+        let collapsed = canvas_rect(true);
+        assert!(collapsed[0] < expanded[0]);
+        assert!(collapsed[2] > expanded[2]);
+        assert_eq!(collapsed[0] + collapsed[2], expanded[0] + expanded[2]);
+    }
+
+    #[test]
+    fn hit_test_handles_toggle_claim_all_and_modal() {
+        let book = QuestBook::default_skyblock();
+        let mut snap = GuiSnapshot::default();
+        snap.progress.current_view = 0;
+        snap.progress.selected_quest = 2;
+
+        let [tx, ty, tw, th] = sidebar_toggle_rect(false);
+        assert_eq!(
+            hit_test(&snap, &book, [tx + tw * 0.5, ty + th * 0.5], None),
+            Some(BTN_TOGGLE_SIDEBAR)
+        );
+        let [ax, ay, aw, ah] = CLAIM_ALL_RECT;
+        assert_eq!(
+            hit_test(&snap, &book, [ax + aw * 0.5, ay + ah * 0.5], None),
+            Some(BTN_CLAIM_ALL)
+        );
+
+        // When modal is open, only modal OK or backdrop close clicks match.
+        snap.claim_summary = Some(ClaimSummary {
+            quests_claimed: 2,
+            total_pp: 3,
+            items: vec![("minecraft:apple".into(), 4)],
+        });
+        assert_eq!(
+            hit_test(&snap, &book, [ax + aw * 0.5, ay + ah * 0.5], None),
+            Some(BTN_CLOSE_MODAL)
+        );
+        let [ox, oy, ow, oh] = CLAIM_MODAL_OK_RECT;
+        assert_eq!(
+            hit_test(&snap, &book, [ox + ow * 0.5, oy + oh * 0.5], None),
+            Some(BTN_CLOSE_MODAL)
+        );
+        let [mx, my, _, _] = CLAIM_MODAL_RECT;
+        assert_eq!(hit_test(&snap, &book, [mx + 12.0, my + 12.0], None), None);
     }
 
     #[test]
@@ -445,14 +594,15 @@ mod tests {
         snap.progress.current_view = 0;
         snap.progress.selected_quest = 2;
 
-        let [px, py, pw, ph] = PAN_RIGHT_RECT;
+        let (pr, id, _) = pan_button_rects(false)[4];
+        assert_eq!(id, BTN_PAN_RIGHT);
         assert_eq!(
-            hit_test(&snap, &book, [px + pw * 0.5, py + ph * 0.5]),
+            hit_test(&snap, &book, [pr[0] + pr[2] * 0.5, pr[1] + pr[3] * 0.5], None),
             Some(BTN_PAN_RIGHT)
         );
         let [cx, cy, cw, ch] = CLAIM_BTN_RECT;
         assert_eq!(
-            hit_test(&snap, &book, [cx + cw * 0.5, cy + ch * 0.5]),
+            hit_test(&snap, &book, [cx + cw * 0.5, cy + ch * 0.5], None),
             Some(BTN_CLAIM_QUEST_BASE + 2)
         );
     }
