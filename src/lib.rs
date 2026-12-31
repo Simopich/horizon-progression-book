@@ -1598,22 +1598,31 @@ fn draw_quest_graph_view(
     let (badge_border, badge_fill, badge_text, badge_col) = draw_status_badge(status);
 
     draw_item_icon(draw, host, &spec.icon_item, [ox + INSP_X + 6.0, oy + INSP_Y + 6.0]);
-    let title_lines = wrap_text(&spec.title, 15);
+    let title_lines = wrap_text(&spec.title, 18);
+    let two_lines = title_lines.len() >= 2;
     if let Some(l0) = title_lines.first() {
-        draw.text(l0, [ox + INSP_X + 26.0, oy + INSP_Y + 6.0], COL_TEXT, true);
+        draw.text(l0, [ox + INSP_X + 26.0, oy + INSP_Y + 5.0], COL_TEXT, true);
     }
+    let (badge_y, div_y, desc_y, max_desc_lines) = if two_lines {
+        if let Some(l1) = title_lines.get(1) {
+            draw.text(l1, [ox + INSP_X + 26.0, oy + INSP_Y + 14.5], COL_TEXT, true);
+        }
+        (oy + INSP_Y + 25.0, oy + INSP_Y + 38.0, oy + INSP_Y + 42.0, 3)
+    } else {
+        (oy + INSP_Y + 18.0, oy + INSP_Y + 32.0, oy + INSP_Y + 37.0, 4)
+    };
     draw_box(
         draw,
-        [ox + INSP_X + 26.0, oy + INSP_Y + 18.0, 56.0, 10.0],
+        [ox + INSP_X + 26.0, badge_y, 56.0, 10.0],
         badge_border,
         badge_fill,
     );
-    draw.text(badge_text, [ox + INSP_X + 30.0, oy + INSP_Y + 19.0], badge_col, false);
+    draw.text(badge_text, [ox + INSP_X + 30.0, badge_y + 1.0], badge_col, false);
 
-    draw.fill([ox + INSP_X + 6.0, oy + INSP_Y + 32.0, INSP_W - 12.0, 1.0], COL_BORDER);
+    draw.fill([ox + INSP_X + 6.0, div_y, INSP_W - 12.0, 1.0], COL_BORDER);
 
-    let mut y = oy + INSP_Y + 37.0;
-    for line in wrap_text(&spec.description, 21).into_iter().take(4) {
+    let mut y = desc_y;
+    for line in wrap_text(&spec.description, 21).into_iter().take(max_desc_lines) {
         draw.text(&line, [ox + INSP_X + 7.0, y], COL_TEXT_MUTED, false);
         y += 9.5;
     }
