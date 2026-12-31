@@ -819,38 +819,14 @@ pub struct PerkSpec {
     pub kind: PerkKind,
 }
 
-/// Expanded 12-perk Prestige Shop (6 permanent toggles + 6 repeatable bundles).
+/// Expanded 12-perk Prestige Shop (7 permanent endgame toggles + 5 repeatable bundles).
 pub const PERKS: [PerkSpec; 12] = [
     PerkSpec {
         index: 0,
-        name: "Haste I",
-        summary: "Permanent mining speed",
-        icon_item: "minecraft:golden_pickaxe",
-        cost: 3,
-        kind: PerkKind::ToggleEffect {
-            bit: 0,
-            effect_id: "minecraft:haste",
-            amplifier: 0,
-        },
-    },
-    PerkSpec {
-        index: 1,
-        name: "Swiftness I",
-        summary: "Permanent move speed",
-        icon_item: "minecraft:sugar",
-        cost: 3,
-        kind: PerkKind::ToggleEffect {
-            bit: 1,
-            effect_id: "minecraft:speed",
-            amplifier: 0,
-        },
-    },
-    PerkSpec {
-        index: 2,
         name: "Night Vision",
         summary: "Permanent dark sight",
         icon_item: "minecraft:golden_carrot",
-        cost: 2,
+        cost: 15,
         kind: PerkKind::ToggleEffect {
             bit: 2,
             effect_id: "minecraft:night_vision",
@@ -858,11 +834,35 @@ pub const PERKS: [PerkSpec; 12] = [
         },
     },
     PerkSpec {
+        index: 1,
+        name: "Swiftness II",
+        summary: "Permanent fast movement",
+        icon_item: "minecraft:sugar",
+        cost: 30,
+        kind: PerkKind::ToggleEffect {
+            bit: 1,
+            effect_id: "minecraft:speed",
+            amplifier: 1,
+        },
+    },
+    PerkSpec {
+        index: 2,
+        name: "Haste II",
+        summary: "Massive mining speed",
+        icon_item: "minecraft:golden_pickaxe",
+        cost: 35,
+        kind: PerkKind::ToggleEffect {
+            bit: 0,
+            effect_id: "minecraft:haste",
+            amplifier: 1,
+        },
+    },
+    PerkSpec {
         index: 3,
-        name: "Fire Resist",
+        name: "Fire Immunity",
         summary: "Immune to lava & fire",
         icon_item: "minecraft:magma_cream",
-        cost: 5,
+        cost: 40,
         kind: PerkKind::ToggleEffect {
             bit: 3,
             effect_id: "minecraft:fire_resistance",
@@ -871,34 +871,46 @@ pub const PERKS: [PerkSpec; 12] = [
     },
     PerkSpec {
         index: 4,
-        name: "Regeneration I",
-        summary: "Passive health recovery",
-        icon_item: "minecraft:ghast_tear",
-        cost: 6,
+        name: "Resistance I",
+        summary: "Permanent -20% damage",
+        icon_item: "minecraft:shield",
+        cost: 50,
         kind: PerkKind::ToggleEffect {
             bit: 4,
-            effect_id: "minecraft:regeneration",
+            effect_id: "minecraft:resistance",
             amplifier: 0,
         },
     },
     PerkSpec {
         index: 5,
-        name: "Strength I",
-        summary: "Permanent melee boost",
+        name: "Strength II",
+        summary: "Massive melee power",
         icon_item: "minecraft:blaze_powder",
-        cost: 6,
+        cost: 60,
         kind: PerkKind::ToggleEffect {
             bit: 5,
             effect_id: "minecraft:strength",
-            amplifier: 0,
+            amplifier: 1,
         },
     },
     PerkSpec {
         index: 6,
+        name: "Creative Flight",
+        summary: "Fly freely in Survival",
+        icon_item: "minecraft:elytra",
+        cost: 150,
+        kind: PerkKind::ToggleEffect {
+            bit: 6,
+            effect_id: "horizon:flight",
+            amplifier: 0,
+        },
+    },
+    PerkSpec {
+        index: 7,
         name: "Starter Bundle",
         summary: "Planks, Cobble, Coal, Steak",
         icon_item: "minecraft:chest",
-        cost: 2,
+        cost: 15,
         kind: PerkKind::Bundle {
             items: &[
                 ("minecraft:oak_planks", 32),
@@ -909,26 +921,11 @@ pub const PERKS: [PerkSpec; 12] = [
         },
     },
     PerkSpec {
-        index: 7,
-        name: "Ore Cache",
-        summary: "Iron, Gold, Diamond, Redstone",
-        icon_item: "minecraft:diamond",
-        cost: 4,
-        kind: PerkKind::Bundle {
-            items: &[
-                ("minecraft:iron_ingot", 16),
-                ("minecraft:gold_ingot", 8),
-                ("minecraft:diamond", 4),
-                ("minecraft:redstone", 32),
-            ],
-        },
-    },
-    PerkSpec {
         index: 8,
         name: "Skyblock Boost",
         summary: "Bone Meal, Torch, Obsidian",
         icon_item: "minecraft:bone_meal",
-        cost: 3,
+        cost: 25,
         kind: PerkKind::Bundle {
             items: &[
                 ("minecraft:bone_meal", 64),
@@ -943,7 +940,7 @@ pub const PERKS: [PerkSpec; 12] = [
         name: "Loot Bag Crate",
         summary: "2 Rare + 1 Epic Bag",
         icon_item: "minecraft:emerald",
-        cost: 5,
+        cost: 35,
         kind: PerkKind::Bundle {
             items: &[
                 ("lootbags:rare_bag", 2),
@@ -953,14 +950,16 @@ pub const PERKS: [PerkSpec; 12] = [
     },
     PerkSpec {
         index: 10,
-        name: "Chance Crate",
-        summary: "4x Chance Cubes + Scanner",
-        icon_item: "minecraft:gold_block",
-        cost: 4,
+        name: "Ore Cache",
+        summary: "Iron, Gold, Diamond, Redstone",
+        icon_item: "minecraft:diamond",
+        cost: 45,
         kind: PerkKind::Bundle {
             items: &[
-                ("chance_cubes:chance_cube", 4),
-                ("chance_cubes:scanner", 1),
+                ("minecraft:iron_ingot", 16),
+                ("minecraft:gold_ingot", 8),
+                ("minecraft:diamond", 4),
+                ("minecraft:redstone", 32),
             ],
         },
     },
@@ -969,7 +968,7 @@ pub const PERKS: [PerkSpec; 12] = [
         name: "Netherite Stash",
         summary: "2x Netherite + 1x Beacon",
         icon_item: "minecraft:netherite_ingot",
-        cost: 12,
+        cost: 120,
         kind: PerkKind::Bundle {
             items: &[
                 ("minecraft:netherite_ingot", 2),

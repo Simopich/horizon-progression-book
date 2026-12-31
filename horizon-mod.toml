@@ -1,6 +1,6 @@
 id = "progression_book"
 name = "Progression Book"
-version = "0.2.4"
+version = "0.2.5"
 description = "Dynamic FTB Quests-style Progression & Prestige Book for Horizon with collapsible sidebar, mouse-navigable canvas, Claim All rewards modal, inventory screen access button, up to 512 quests, 12 Prestige perks, and multiplayer /qteam sync."
 authors = ["Simopich"]
 license = "MIT"
@@ -9,5 +9,5 @@ side = "both"
 capabilities = ["registries"]
 
 [wasm]
-sha512 = "48dd53c387005b24c0368f7550f67cbe79f97d0a37b28ee04483e55d2722350b966501b1fc6e2f3d3f9acdc3fb00bcb636c244f9bc6919e64c23c0f07324315a"
+sha512 = "bac3e48d042ec018084506b1ea5f08dd0a11880e83890c19319a92e12886b1a2279efe3db3a91a34be4db4b763daef7bb2693819d8e4dc890529a48689882550"
 toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

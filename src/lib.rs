@@ -42,7 +42,8 @@ use ui::{
     BTN_CHAPTER_BASE, BTN_CLAIM_ALL, BTN_CLAIM_QUEST_BASE, BTN_CLOSE_MODAL, BTN_PAN_DOWN,
     BTN_PAN_LEFT, BTN_PAN_RESET, BTN_PAN_RIGHT, BTN_PAN_UP, BTN_PERK_BASE, BTN_PERKS_PAGE_NEXT,
     BTN_PERKS_PAGE_PREV, BTN_REFRESH, BTN_SELECT_QUEST_BASE, BTN_SIDEBAR_DOWN, BTN_SIDEBAR_UP,
-    BTN_TEAM_JOIN_INVITE_BASE, BTN_TEAM_LEAVE, BTN_TOGGLE_SIDEBAR, BTN_VIEW_PERKS, BTN_VIEW_TEAMS,
+    BTN_TASK_ITEM_BASE, BTN_TEAM_JOIN_INVITE_BASE, BTN_TEAM_LEAVE, BTN_TOGGLE_SIDEBAR,
+    BTN_VIEW_PERKS, BTN_VIEW_TEAMS,
     CLAIM_ALL_RECT, CLAIM_BTN_RECT, CLAIM_MODAL_OK_RECT, CLAIM_MODAL_RECT, COL_BG, COL_BLUE,
     COL_BORDER, COL_BORDER_BRIGHT, COL_CANVAS, COL_CANVAS_DOT, COL_CARD, COL_CYAN, COL_EMERALD,
     COL_GOLD, COL_HEADER, COL_INSPECTOR, COL_OUTER_SHADOW, COL_RED, COL_SIDEBAR, COL_TEXT,
@@ -369,6 +370,20 @@ fn apply_effect_state(
     amplifier: i32,
     enabled: bool,
 ) {
+    if effect_id == "horizon:flight" {
+        if !matches!(
+            player.game_mode(host),
+            Some(mod_api::GameMode::Creative | mod_api::GameMode::Spectator)
+        ) && let Some(mut ab) = player.abilities(host)
+        {
+            ab.may_fly = enabled;
+            if !enabled {
+                ab.flying = false;
+            }
+            let _ = player.set_abilities(host, ab);
+        }
+        return;
+    }
     let Some(key) = host.effect_key(effect_id) else {
         return;
     };
@@ -1183,6 +1198,17 @@ impl MenuPart for ProgressionMenu {
             .and_then(|b| GuiSnapshot::decode(&b))
             .unwrap_or_default();
         let pan = current_effective_pan(snap.progress.pan_x, snap.progress.pan_y);
+        if snap.progress.current_view != VIEW_PERKS
+            && snap.progress.current_view != VIEW_TEAMS
+            && snap.claim_summary.is_none()
+            && let Some(spec) = book.quest_by_id(snap.progress.selected_quest)
+        {
+            for (slot, _) in goal_item_chips(&spec.goal).into_iter().enumerate() {
+                if point_in(task_chip_rect(slot), event.at) {
+                    return Some(BTN_TASK_ITEM_BASE + slot as i32);
+                }
+            }
+        }
         hit_test(&snap, &book, event.at, Some(pan))
     }
 
@@ -1391,6 +1417,24 @@ impl MenuPart for ProgressionMenu {
             }
             progress.current_view = VIEW_TEAMS;
             open_book_menu(host, player, &book, Some(progress), None);
+        } else if (BTN_TASK_ITEM_BASE..BTN_TASK_ITEM_BASE + MAX_TASK_CHIPS as i32).contains(&id) {
+            let slot = (id - BTN_TASK_ITEM_BASE) as usize;
+            if let Some(spec) = book.quest_by_id(progress.selected_quest)
+                && let Some((item_id, _, _)) = goal_item_chips(&spec.goal).into_iter().nth(slot)
+            {
+                let u = player.uuid();
+                let uuid_str = format!(
+                    "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
+                    (u >> 96) as u32,
+                    (u >> 80) as u16,
+                    (u >> 64) as u16,
+                    (u >> 48) as u16,
+                    u & 0xFFFF_FFFF_FFFF
+                );
+                let _ = host
+                    .commands()
+                    .run_command(&format!("execute as {uuid_str} run jei recipe {item_id}"));
+            }
         }
     }
 }
