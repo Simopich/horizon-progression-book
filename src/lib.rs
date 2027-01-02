@@ -162,21 +162,45 @@ impl IPayloadHandler for ActionPayloadHandler {
     }
 }
 
+fn format_config_error(err: &mod_api::ConfigFileError) -> String {
+    match err {
+        mod_api::ConfigFileError::NotFound => "file not found".to_owned(),
+        mod_api::ConfigFileError::TooLarge => "file exceeds engine size limit".to_owned(),
+        mod_api::ConfigFileError::Io(msg) => format!("I/O error: {msg}"),
+        other => format!("{other:?}"),
+    }
+}
+
 fn load_book(host: &dyn Host) -> QuestBook {
-    if let Ok(path) = ConfigPath::new(QUEST_CONFIG_PATH)
-        && let Ok(bytes) = host.config_files().read(&path)
-        && let Ok(src) = std::str::from_utf8(&bytes)
-    {
-        return QuestBook::from_toml(src);
-    }
-    // Fallback for modpack `.hpack` overrides stored in `horizon-mods/.horizon-mod-data/progression_book/quests.toml`.
-    if let Ok(path) = ConfigPath::new("quests.toml")
-        && let Ok(bytes) = host.data_files().read(&path)
-        && let Ok(src) = std::str::from_utf8(&bytes)
-    {
-        return QuestBook::from_toml(src);
-    }
-    QuestBook::default_skyblock()
+    let config_err = match ConfigPath::new(QUEST_CONFIG_PATH) {
+        Ok(path) => match host.config_files().read(&path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes) {
+                Ok(src) => return QuestBook::from_toml(src),
+                Err(_) => return QuestBook::error_book(format!(
+                    "config/{QUEST_CONFIG_PATH}: invalid UTF-8"
+                )),
+            },
+            Err(err) => format_config_error(&err),
+        },
+        Err(err) => format_config_error(&err),
+    };
+
+    let data_err = match ConfigPath::new("quests.toml") {
+        Ok(path) => match host.data_files().read(&path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes) {
+                Ok(src) => return QuestBook::from_toml(src),
+                Err(_) => return QuestBook::error_book(
+                    "horizon-mod-data/progression_book/quests.toml: invalid UTF-8",
+                ),
+            },
+            Err(err) => format_config_error(&err),
+        },
+        Err(err) => format_config_error(&err),
+    };
+
+    QuestBook::error_book(format!(
+        "No custom quest book could be loaded.\nconfig/{QUEST_CONFIG_PATH}: {config_err}\nhorizon-mod-data/progression_book/quests.toml: {data_err}\nFix the file path or size and click Refresh."
+    ))
 }
 
 fn load_teams(host: &dyn ServerHost) -> TeamStore {
@@ -1159,6 +1183,8 @@ impl MenuPart for ProgressionMenu {
             draw_perks_view(event.draw, host, ox, oy, &snap, mouse, collapsed);
         } else if view == VIEW_TEAMS {
             draw_teams_view(event.draw, ox, oy, &book, &snap, mouse, collapsed);
+        } else if let Some(err) = &book.load_error {
+            draw_error_view(event.draw, ox, oy, sb_w, err);
         } else {
             draw_quest_graph_view(
                 event.draw,
@@ -1172,10 +1198,14 @@ impl MenuPart for ProgressionMenu {
             );
         }
 
-        let footer = match view {
-            VIEW_PERKS => "Toggle perks persist across deaths & logins. Use < > for page 1/2.",
-            VIEW_TEAMS => "Use /qteam (or /pbteam) to create, invite, join, or inspect teams.",
-            _ => "Drag or scroll canvas to pan. Amber '!' = ready to claim.",
+        let footer = if book.load_error.is_some() && view != VIEW_PERKS && view != VIEW_TEAMS {
+            "Custom quest book missing or invalid — click Refresh after fixing."
+        } else {
+            match view {
+                VIEW_PERKS => "Toggle perks persist across deaths & logins. Use < > for page 1/2.",
+                VIEW_TEAMS => "Use /qteam (or /pbteam) to create, invite, join, or inspect teams.",
+                _ => "Drag or scroll canvas to pan. Amber '!' = ready to claim.",
+            }
         };
         event
             .draw
@@ -1440,6 +1470,53 @@ impl MenuPart for ProgressionMenu {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_error_view(
+    draw: &mut dyn DrawContext,
+    ox: f32,
+    oy: f32,
+    sb_w: f32,
+    message: &str,
+) {
+    let x = ox + sb_w + 4.0;
+    let y = oy + HEADER_H + 4.0;
+    let w = PANEL_W - sb_w - 10.0;
+    let h = PANEL_H - HEADER_H - 22.0;
+
+    draw_box(draw, [x, y, w, h], COL_RED, COL_CARD);
+    draw.fill([x + 1.0, y + 1.0, w - 2.0, 20.0], 0xFF2B_171B);
+    draw.fill([x + 1.0, y + 21.0, w - 2.0, 1.0], COL_RED);
+    draw.text(
+        "Quest Book Failed to Load",
+        [x + 10.0, y + 7.0],
+        COL_RED,
+        true,
+    );
+
+    let max_chars = ((w - 20.0) / 5.4).floor().max(24.0) as usize;
+    let mut cy = y + 32.0;
+    let max_y = y + h - 14.0;
+    for raw_line in message.lines() {
+        let wrapped = if raw_line.is_empty() {
+            vec![String::new()]
+        } else {
+            wrap_text(raw_line, max_chars)
+        };
+        for line in wrapped {
+            if cy > max_y {
+                break;
+            }
+            if !line.is_empty() {
+                draw.text(&line, [x + 10.0, cy], COL_TEXT, false);
+            }
+            cy += 11.0;
+        }
+        cy += 3.0;
+        if cy > max_y {
+            break;
+        }
+    }
+}
+
 fn draw_quest_graph_view(
     draw: &mut dyn DrawContext,
     host: &dyn ClientHost,

@@ -119,6 +119,7 @@ pub const BTN_CLAIM_ALL: i32 = 3301;
 pub const BTN_CLOSE_MODAL: i32 = 3302;
 pub const BTN_TEAM_LEAVE: i32 = 3400;
 pub const BTN_TEAM_JOIN_INVITE_BASE: i32 = 3410; // 3410..=3419
+pub const BTN_TASK_ITEM_BASE: i32 = 3500; // 3500..=3504
 
 pub fn sidebar_width(collapsed: bool) -> f32 {
     if collapsed {

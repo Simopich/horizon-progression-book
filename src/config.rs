@@ -100,15 +100,27 @@ pub struct QuestSpec {
     pub reward_hint: String,
 }
 
-/// Loaded quest book (either full custom TOML or built-in default + optional overrides).
+/// Loaded quest book (full custom TOML, legacy override book, or explicit load error).
 #[derive(Clone, Debug)]
 pub struct QuestBook {
     pub title: String,
     pub chapters: Vec<ChapterSpec>,
     pub quests: Vec<QuestSpec>,
+    /// Present when no valid custom quest book could be loaded.
+    pub load_error: Option<String>,
 }
 
 impl QuestBook {
+    /// Returns an empty quest book carrying a human-readable load error for the UI.
+    pub fn error_book(message: impl Into<String>) -> Self {
+        Self {
+            title: "Quest Load Error".to_owned(),
+            chapters: Vec::new(),
+            quests: Vec::new(),
+            load_error: Some(message.into()),
+        }
+    }
+
     pub fn total_quests(&self) -> usize {
         self.quests.len()
     }
@@ -248,6 +260,11 @@ impl QuestBook {
             || raw_chapters.iter().any(|c| c.title.is_some());
 
         if !is_full_definition {
+            if raw_chapters.is_empty() && raw_quests.is_empty() {
+                return Self::error_book(
+                    "Quest file contains no [[chapter]] or [[quest]] definitions.",
+                );
+            }
             let mut book = Self::default_skyblock();
             if let Some(t) = title {
                 book.title = t;
@@ -381,13 +398,18 @@ impl QuestBook {
         }
 
         if chapters.is_empty() || quests.is_empty() {
-            return Self::default_skyblock();
+            return Self::error_book(format!(
+                "Quest file has {} chapter(s) and {} quest(s); expected at least 1 of each.",
+                chapters.len(),
+                quests.len()
+            ));
         }
 
         Self {
             title: title.unwrap_or_else(|| "Progression Quests".to_owned()),
             chapters,
             quests,
+            load_error: None,
         }
     }
 
@@ -788,9 +810,10 @@ impl QuestBook {
         ];
 
         Self {
-            title: "Progression Quests".into(),
+            title: "Progression Quests".to_owned(),
             chapters,
             quests,
+            load_error: None,
         }
     }
 }
@@ -1218,9 +1241,27 @@ y = 80.0
 prestige_points = 5
 "#;
         let book = QuestBook::from_toml(ov);
+        assert!(book.load_error.is_none());
         assert_eq!(book.quests.len(), 16);
         assert_eq!(book.ordered_chapters()[0].id, 2);
         assert_eq!(book.quest_by_id(0).unwrap().prestige_points, 5);
         assert_eq!(book.quest_by_id(0).unwrap().x, 30.0);
+    }
+
+    #[test]
+    fn empty_or_incomplete_toml_returns_error_book() {
+        let empty = QuestBook::from_toml("# nothing here\n");
+        assert!(empty.load_error.is_some());
+        assert!(empty.quests.is_empty());
+
+        let no_quests = QuestBook::from_toml(
+            r#"
+[[chapter]]
+id = 0
+title = "Only Chapter"
+"#,
+        );
+        assert!(no_quests.load_error.is_some());
+        assert!(no_quests.quests.is_empty());
     }
 }
